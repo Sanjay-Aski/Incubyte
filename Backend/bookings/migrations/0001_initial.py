@@ -1,0 +1,36 @@
+import django.db.models.deletion
+from django.conf import settings
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+    initial = True
+
+    dependencies = [
+        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
+        ("events", "0001_initial"),
+    ]
+
+    operations = [
+        migrations.CreateModel(
+            name="Booking",
+            fields=[
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("tickets", models.PositiveIntegerField()),
+                ("total_price", models.DecimalField(decimal_places=2, max_digits=12)),
+                ("booked_at", models.DateTimeField(auto_now_add=True)),
+                ("status", models.CharField(choices=[("confirmed", "Confirmed"), ("cancelled", "Cancelled")], default="confirmed", max_length=12)),
+                ("event", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="bookings", to="events.event")),
+                ("user", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="bookings", to=settings.AUTH_USER_MODEL)),
+            ],
+            options={"ordering": ["-booked_at", "-id"]},
+        ),
+        migrations.AddConstraint(
+            model_name="booking",
+            constraint=models.CheckConstraint(condition=models.Q(("tickets__gte", 1)), name="booking_tickets_positive"),
+        ),
+        migrations.AddConstraint(
+            model_name="booking",
+            constraint=models.CheckConstraint(condition=models.Q(("total_price__gte", 0)), name="booking_total_nonnegative"),
+        ),
+    ]
