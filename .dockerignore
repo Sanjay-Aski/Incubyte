@@ -1,0 +1,15 @@
+.git
+.github
+.agents
+.codex
+myenv
+.venv
+**/__pycache__
+**/*.py[cod]
+**/db.sqlite3
+**/.pytest_cache
+kata/node_modules
+kata/dist
+.env
+.env.*
+!.env.example
