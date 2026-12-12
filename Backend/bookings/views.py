@@ -1,3 +1,5 @@
+"""Booking endpoints and the seat reservation lifecycle for online payments."""
+
 import base64
 import hashlib
 import hmac
@@ -27,18 +29,21 @@ PAYMENT_HOLD_DURATION = timedelta(minutes=15)
 
 
 class PaymentGatewayError(APIException):
+    """Represent a failed or invalid response from Razorpay."""
     status_code = status.HTTP_502_BAD_GATEWAY
     default_detail = "The payment provider could not complete the request. Please try again."
     default_code = "payment_gateway_error"
 
 
 class PaymentConfigurationError(APIException):
+    """Report missing payment credentials as a service configuration error."""
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_detail = "Online payments are not configured. Add Razorpay test keys to the backend environment."
     default_code = "payment_not_configured"
 
 
 def razorpay_request(path, method="GET", payload=None):
+    """Make an authenticated Razorpay API request and normalize gateway errors."""
     key_id = getattr(settings, "RAZORPAY_KEY_ID", "")
     key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
     if not key_id or not key_secret:
@@ -66,12 +71,13 @@ def razorpay_request(path, method="GET", payload=None):
 
 
 def order_payments(order_id):
+    """Return the payments currently associated with a Razorpay order."""
     result = razorpay_request(f"/orders/{order_id}/payments")
     return result.get("items", []) if isinstance(result, dict) else []
 
 
 def release_payment_attempt(attempt_id, final_status):
-    """Release a pending seat hold once a Razorpay order has no active payment."""
+    """Settle a pending attempt and return its reserved seats exactly once."""
     attempt = PaymentAttempt.objects.filter(pk=attempt_id).only("event_id", "order_id").first()
     if not attempt:
         return False
@@ -88,7 +94,7 @@ def release_payment_attempt(attempt_id, final_status):
 
 
 def expire_stale_payment_attempts(event_id):
-    """Free old reservations only when Razorpay confirms no payment is active."""
+    """Check expired holds with Razorpay before making their seats bookable again."""
     stale = PaymentAttempt.objects.filter(
         event_id=event_id, status=PaymentAttempt.Status.PENDING, expires_at__lte=timezone.now()
     ).values_list("id", "order_id")
@@ -106,27 +112,34 @@ def expire_stale_payment_attempts(event_id):
 
 
 def payment_callback_response(booking, created):
+    """Serialize a booking and indicate whether this request created it."""
     response = BookingSerializer(booking).data
     response["booking_created"] = created
     return response
 
 
 class MyBookingsView(generics.ListAPIView):
+    """List only the bookings owned by the signed-in user."""
     serializer_class = BookingSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
+        """Fetch the current user's bookings with event details in one query."""
         return Booking.objects.filter(user=self.request.user).select_related("event")
 
 
 class CreateBookingView(APIView):
+    """Reserve seats and create either a free booking or a Razorpay order."""
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, event_id):
+        """Validate availability and reserve seats before contacting the gateway."""
         serializer = CreateBookingSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         expire_stale_payment_attempts(event_id)
         tickets = serializer.validated_data["tickets"]
+        # Lock the event while checking inventory and recording the hold so two
+        # simultaneous requests cannot reserve the same seats.
         with transaction.atomic():
             try:
                 event = Event.objects.select_for_update().get(pk=event_id)
@@ -158,6 +171,8 @@ class CreateBookingView(APIView):
                 receipt=uuid.uuid4().hex,
                 expires_at=timezone.now() + PAYMENT_HOLD_DURATION,
             )
+        # Keep network I/O outside the database transaction; release the hold if
+        # order creation fails so unavailable gateway calls do not strand seats.
         try:
             order = razorpay_request("/orders", method="POST", payload={
                 "amount": amount_paise,
@@ -187,9 +202,11 @@ class CreateBookingView(APIView):
 
 
 class VerifyPaymentView(APIView):
+    """Verify a captured payment and convert its seat hold into a booking."""
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
+        """Check ownership, signature, order details, and capture status before booking."""
         order_id = request.data.get("razorpay_order_id")
         payment_id = request.data.get("razorpay_payment_id")
         signature = request.data.get("razorpay_signature")
@@ -200,6 +217,7 @@ class VerifyPaymentView(APIView):
         if not attempt:
             raise NotFound("Payment order not found.")
         if payment_id:
+            # Verify Razorpay's HMAC before trusting any payment ID from the client.
             if not isinstance(payment_id, str) or not isinstance(signature, str) or not signature:
                 raise ValidationError({"payment": "Razorpay payment details are incomplete."})
             key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
@@ -246,6 +264,7 @@ class VerifyPaymentView(APIView):
         ):
             raise ValidationError({"payment": "Razorpay has not confirmed a captured payment for this order."})
 
+        # Serialize concurrent callbacks and make repeated valid callbacks idempotent.
         with transaction.atomic():
             event = Event.objects.select_for_update().get(pk=attempt.event_id)
             attempt = PaymentAttempt.objects.select_for_update().get(pk=attempt.pk)
@@ -269,9 +288,11 @@ class VerifyPaymentView(APIView):
 
 
 class CancelPaymentAttemptView(APIView):
+    """Release checkout seats only after the gateway reports no active payment."""
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
+        """Cancel a pending checkout while preserving holds for in-flight payments."""
         order_id = request.data.get("razorpay_order_id")
         if not isinstance(order_id, str) or not order_id:
             raise ValidationError({"payment": "A Razorpay order ID is required."})
@@ -288,9 +309,11 @@ class CancelPaymentAttemptView(APIView):
 
 
 class CancelBookingView(APIView):
+    """Cancel a future booking and return its seats to the event inventory."""
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, booking_id):
+        """Cancel only the owner's active booking before its event begins."""
         with transaction.atomic():
             try:
                 booking = Booking.objects.select_for_update().select_related("event").get(pk=booking_id)

@@ -3,6 +3,7 @@ from django.db.models.functions import Lower
 
 
 class Event(models.Model):
+    """A scheduled event with a price and a count of currently available seats."""
     CATEGORY_CHOICES = [
         ("concert", "Concert"),
         ("conference", "Conference"),
@@ -25,8 +26,10 @@ class Event(models.Model):
         ordering = ["starts_at", "id"]
         constraints = [
             models.CheckConstraint(condition=models.Q(ticket_price__gte=0), name="event_price_nonnegative"),
+            # Keep event codes unique even when their letter casing differs.
             models.UniqueConstraint(Lower("event_code"), name="event_code_case_insensitive_unique"),
         ]
 
     def __str__(self):
+        """Show the event name and stable code in admin and logs."""
         return f"{self.name} ({self.event_code})"

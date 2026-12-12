@@ -15,19 +15,23 @@ from .serializers import AddSeatsSerializer, EventSerializer
 
 
 class EventHasBookings(APIException):
+    """Conflict returned when existing bookings protect an event from deletion."""
     status_code = status.HTTP_409_CONFLICT
     default_detail = "This event has bookings and cannot be deleted."
     default_code = "event_has_bookings"
 
 
 class EventListView(generics.ListCreateAPIView):
+    """List upcoming events with validated filters, or create one as an admin."""
     serializer_class = EventSerializer
 
     def get_permissions(self):
+        """Allow public reads while requiring staff access for event creation."""
         permission = permissions.IsAdminUser if self.request.method == "POST" else permissions.AllowAny
         return [permission()]
 
     def perform_create(self, serializer):
+        """Save atomically and convert duplicate case-insensitive codes to a field error."""
         try:
             with transaction.atomic():
                 serializer.save()
@@ -37,6 +41,7 @@ class EventListView(generics.ListCreateAPIView):
             raise
 
     def get_queryset(self):
+        """Validate supported query parameters before applying filters to future events."""
         now = timezone.now()
         queryset = Event.objects.filter(starts_at__gt=now)
         params = self.request.query_params
@@ -45,6 +50,7 @@ class EventListView(generics.ListCreateAPIView):
         if unsupported:
             raise ValidationError({"filters": f"Unsupported filter(s): {', '.join(sorted(unsupported))}."})
 
+        # Parse each filter once so repeated, malformed, or out-of-range values fail clearly.
         values = {}
         for param, max_length in (("name", 180), ("venue", 180), ("category", 24)):
             supplied = params.getlist(param)
@@ -117,11 +123,13 @@ class EventListView(generics.ListCreateAPIView):
 
 
 class EventDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """Provide staff-only event updates and deletion while protecting booked events."""
     queryset = Event.objects.all()
     serializer_class = EventSerializer
     permission_classes = [permissions.IsAdminUser]
 
     def perform_update(self, serializer):
+        """Translate a database uniqueness race into the same validation error as normal input."""
         try:
             with transaction.atomic():
                 serializer.save()
@@ -132,6 +140,7 @@ class EventDetailView(generics.RetrieveUpdateDestroyAPIView):
             raise
 
     def perform_destroy(self, instance):
+        """Map protected booking references to a clear conflict response."""
         try:
             instance.delete()
         except ProtectedError:
@@ -139,11 +148,14 @@ class EventDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 
 class AddSeatsView(APIView):
+    """Increase an event's inventory without overwriting concurrent seat changes."""
     permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
+        """Add a validated number of seats using a database-side increment."""
         serializer = AddSeatsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        # F() performs the increment in SQL, so parallel updates cannot lose seats.
         updated = Event.objects.filter(pk=pk).update(seats_available=F("seats_available") + serializer.validated_data["seats"])
         if not updated:
             return Response({"detail": "Event not found."}, status=status.HTTP_404_NOT_FOUND)

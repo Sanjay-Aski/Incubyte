@@ -1,2 +1,231 @@
-# Incubyte
-This is the Project Design for the Incubyte Presentation and Skill Showcasing to the Hiring Team
+# Event Ticket Booking System
+
+1. The Event Ticket Booking System is a full-stack web application designed to simplify the process of discovering events and booking tickets online. It provides users with an intuitive platform to explore upcoming events, view event details, reserve tickets, and manage their bookings.
+
+2. The application is developed using React.js and Vite for the frontend and Python, Django REST Framework, and PostgreSQL for the backend and database. It uses JWT-based authentication to secure user accounts and protect booking operations.
+
+3. The system focuses on implementing reliable ticket booking functionality by validating ticket quantities, checking event availability, preventing overbooking, maintaining booking records, and restoring ticket availability when bookings are cancelled. It also provides administrative functionality for authorized staff members to create and manage events.
+
+4. In addition to the core application functionality, the project incorporates Docker for containerization and GitHub Actions for automating testing, frontend deployment, and Docker image publishing.
+
+5. The primary objective of this project is to demonstrate practical full-stack development skills, including frontend and backend integration, REST API development, authentication, database management, business logic implementation, automated testing, and deployment automation while delivering a reliable event ticket booking experience.
+
+## Features
+
+- JWT registration, sign-in, token refresh, and current-user profile.
+- Public upcoming-event discovery with name, venue, category, date, and price filters.
+- Staff-only event creation, editing, deletion, and seat additions.
+- Ticket quantity and availability validation, including protection against past-event bookings.
+- Razorpay Standard Checkout. The backend creates the order and reserves seats; it verifies the callback signature and payment status before creating a confirmed booking.
+- Checkout cancellation and failure feedback, with a retry path if payment confirmation is interrupted.
+- Free-event booking without a payment, and price checks for Razorpay's minimum charge.
+- My Bookings view and owner-only cancellation before an event starts.
+- Responsive React interface with animated booking success and failure messages.
+
+## Technology
+
+| Area | Technology |
+|---|---|
+| Backend | Python 3.12, Django, Django REST Framework |
+| Authentication | JSON Web Tokens with SimpleJWT |
+| Database | PostgreSQL for Docker Compose; SQLite can be selected for local development |
+| Frontend | React, Vite, Tailwind CSS, and responsive CSS |
+| Payments | Razorpay Standard Checkout and server-side payment verification |
+| Delivery | Docker Compose, GitHub Actions, GitHub Pages, and GHCR |
+
+## API overview
+
+All API routes use the `/api` prefix.
+
+| Method | Route | Purpose |
+|---|---|---|
+| `POST` | `/auth/register` | Register an attendee |
+| `POST` | `/auth/login` | Sign in and receive JWTs |
+| `GET` | `/auth/me` | Get the signed-in user's profile |
+| `GET` | `/events` | List upcoming events; accepts search and filter query parameters |
+| `GET` | `/events/search` | Search upcoming events |
+| `POST` | `/events` | Create an event (staff only) |
+| `PUT` | `/events/{id}` | Update an event (staff only) |
+| `DELETE` | `/events/{id}` | Delete an event (staff only, if it has no bookings) |
+| `POST` | `/events/{id}/add-seats` | Add event seats (staff only) |
+| `POST` | `/events/{id}/book` | Start checkout, or book a free event |
+| `POST` | `/payments/verify` | Verify a payment and confirm its booking |
+| `POST` | `/payments/cancel` | Release a safe-to-cancel checkout reservation |
+| `GET` | `/bookings/me` | List the current user's bookings |
+| `POST` | `/bookings/{id}/cancel` | Cancel an eligible booking owned by the user |
+| `GET` | `/health` | Check API and database health |
+
+Event filters include `name`, `venue`, `category`, `date_from`, `date_to`, `price_min`, and `price_max`. The backend calculates payment amounts from the event price and ticket count; client-supplied totals are not trusted.
+
+## Feature demonstration
+
+On the Explore Events page, an attendee can search upcoming events by name or venue and combine those text filters with category, date range, and price range. The React interface keeps all filters accessible on desktop and mobile, sends them to the API, and offers a clear-filters action. The Django endpoint validates supported filter names, rejects duplicates, overly long values, invalid categories, malformed dates, invalid prices, and reversed ranges, then combines valid filters. Matching is case-insensitive for text; date and price boundaries are inclusive, and past events never appear. Results show event details, remaining seats, date, and price, while an empty result prompts the attendee to adjust or clear filters. After signing in, the attendee chooses a whole-number ticket quantity. Sold-out events cannot be booked. For paid tickets, the server calculates the INR amount, creates a Razorpay order, and reserves seats. Checkout opens with that order. The backend verifies the signature and confirms the captured amount, currency, and order before creating the booking. A rejected or interrupted payment shows a failure message, with a retry path for uncertain confirmation. Successful bookings appear in My Bookings, where eligible reservations can be cancelled before the event begins, with seats restored exactly once.
+
+## Run locally
+
+### Requirements
+
+- Python 3.12
+- Node.js 22 and npm
+- Docker Desktop for the PostgreSQL setup, or SQLite for a lightweight local backend
+- Razorpay test-mode API keys to exercise paid checkout
+
+## Backend with SQLite
+
+From the repository root, create and activate a virtual environment and install backend dependencies:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirement.txt
+```
+
+Start Django with SQLite and apply migrations:
+
+```powershell
+cd Backend
+$env:DB_ENGINE = "sqlite"
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py runserver
+```
+
+The API runs at `http://127.0.0.1:8000`. Django loads local settings from `Backend/.env` or the repository-root `.env`; process environment variables take precedence. Add the Razorpay test keys to one of those backend `.env` files if you want to test paid checkout.
+
+### Start the frontend
+
+In a second terminal from the repository root:
+
+```powershell
+cd kata
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite, usually `http://localhost:5173`. In development, Vite proxies `/api` requests to `http://127.0.0.1:8000`.
+
+To try a test payment, sign in, choose a paid event and ticket count, then select **Book**. Razorpay opens its test Checkout; the ticket appears as confirmed only after the backend verifies the payment. Dismissing Checkout shows the failure state. Free events skip the payment modal.
+
+For additional Docker, GitHub Pages, and GHCR instructions, see [DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Tests
+
+Run the Django backend suite from the `Backend` directory:
+
+```powershell
+python manage.py test
+```
+
+**Recorded backend test report:** 27 tests passed (`Ran 27 tests ... OK`). Coverage includes authentication, event access and filtering, booking rules, payment order creation and verification, inventory reservations, cancellation, and payment failure cases. The backend GitHub Actions workflow also runs Django checks, verifies migration state, and runs this test suite against PostgreSQL.
+
+The frontend workflow runs `npm ci`, `npm run lint`, and `npm run build`. The frontend currently has no browser-test suite.
+
+## Screenshots
+
+### . Desktop landing Page
+![Landing Page ](/images/imagex.png)
+
+### . Mobile Landing Page
+![Mobile](/images/imagey.png)
+
+### . Login  Page
+![alt text](/images/image-4.png)
+
+### . Event Creation Admin only
+![alt text](/images/image-5.png)
+
+### . All Event with Search and Filters
+![alt text](/images/image-2.png)
+### . Razorpay Integration 
+![alt text](/images/image-3.png)
+
+### . After Booking cancel Valid Till that Date
+![After Booking](/images/image.png)
+
+## What I'm proud of
+
+I'm proud of the event filtering implementation in [` Search/Filters `](https://github.com/Sanjay-Aski/Incubyte/blob/main/Backend/events/views.py#L39). It keeps the public event list limited to upcoming events, validates supported query parameters and date/price ranges, and builds the corresponding database filters. I like that this turns a flexible search interface into explicit, predictable API behavior.
+
+I'm also proud of the booking and payment integration, which aims to provide a smooth ticket reservation experience. It connects the ticket selection and booking process with payment handling, making the application closer to a real-world event booking platform.
+
+I would improve it by moving query validation into a dedicated serializer, adding more tests for filter combinations and boundary values, strengthening payment validation and failure handling, and reviewing database indexes and pagination if the event catalogue grows.
+
+I used AI assistance on parts of the project, but I chose the requirements and behavior, reviewed the implementation, and remain responsible for the final code.
+
+## Test Report
+
+It is In the Repo Itself and the Chat History In the prompt 
+
+## My AI Usage
+
+AI tools were used throughout the development of this Event Ticket Booking System to support implementation, debugging, testing, documentation, and deployment configuration.
+
+AI was used as a development assistant, while the generated code and suggestions were reviewed, integrated, and validated as part of the development process.
+
+### 1. Areas Where AI Was Used
+
+Application Development
+
+Assisted in structuring the React frontend and Django backend.
+Helped implement REST API integration between frontend and backend.
+Assisted with authentication, event management, ticket booking, and cancellation functionality.
+Helped identify edge cases in the booking workflow.
+
+Testing
+
+Assisted in identifying functional and boundary test scenarios.
+Helped generate test cases for authentication, events, bookings, cancellations, and API validation.
+Assisted in debugging failing automated tests.
+Helped investigate the health endpoint test failure in the CI pipeline.
+
+Docker and DevOps
+
+Assisted in creating Docker configuration for the Django backend.
+Helped configure Docker Compose with PostgreSQL and persistent database storage.
+Assisted in configuring GitHub Actions for frontend deployment through GitHub Pages.
+Helped configure automated Docker image building and publishing to GitHub Container Registry (GHCR).
+
+Documentation
+
+Assisted in preparing project setup instructions.
+Helped document API functionality, Docker commands, and deployment procedures.
+Assisted in preparing test documentation and the project README.
+### 2. AI-Assisted Debugging
+
+During development, the backend CI pipeline encountered a failing health endpoint test.
+
+AI helped investigate the failure and identify that the test used SimpleTestCase even though the endpoint accessed the database.
+
+The test was updated to use TestCase, and the local backend test suite subsequently passed all 15 tests.
+
+AI also assisted in identifying configuration warnings and improving the CI workflow.
+
+### 3. Human Review and Validation
+
+AI-generated suggestions were not treated as automatically correct.
+
+The development process included:
+
+Reviewing generated code before integration.
+Checking frontend and backend API compatibility.
+Reviewing authentication and booking workflows.
+Running frontend linting and production builds.
+Running backend syntax checks and automated tests.
+Reviewing Docker and GitHub Actions configurations.
+Investigating and correcting CI failures.
+
+### 4. AI Transparency
+
+AI was used as a supporting development tool for brainstorming, implementation assistance, debugging, test-case generation, and documentation.
+
+The final implementation was reviewed and validated through the development and testing process.
+
+The original AI conversation histories used during this assessment are included in the repository's prompts/ directory, as required by the assessment submission guidelines.
+
+### 5. AI Tools Used
+OpenAI ChatGPT – Coding assistance, debugging, test-case generation, documentation, and deployment guidance.
+
+
+## Delivery status
+
+GitHub Actions is configured to publish the frontend to GitHub Pages and build/publish the backend Docker image to GHCR. Publishing the image does not run a public backend. A live demo requires deploying the backend to a reachable HTTPS host and configuring `VITE_API_BASE_URL`, CORS, and the backend payment secrets.

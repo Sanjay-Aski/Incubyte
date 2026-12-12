@@ -6,6 +6,7 @@ const emptyFilters = { name: '', venue: '', category: '', date_from: '', date_to
 const emptyEvent = { event_code: '', name: '', venue: '', category: 'concert', starts_at: '', ticket_price: '', seats_available: '' }
 const RAZORPAY_CHECKOUT_URL = 'https://checkout.razorpay.com/v1/checkout.js'
 
+/** Load Razorpay's checkout library once and reuse an existing script if present. */
 function loadRazorpayCheckout() {
   if (window.Razorpay) return Promise.resolve()
   return new Promise((resolve, reject) => {
@@ -18,6 +19,7 @@ function loadRazorpayCheckout() {
   })
 }
 
+/** Turn the API's common validation and detail responses into readable text. */
 function errorMessage(data) {
   if (typeof data === 'string') return data
   if (data?.detail) return data.detail
@@ -27,6 +29,7 @@ function errorMessage(data) {
   return 'Something went wrong. Please try again.'
 }
 
+/** Send an API request, refresh an expired access token once, and surface API errors. */
 async function api(path, { token, ...options } = {}) {
   const request = async (accessToken) => fetch(`${API_BASE}${path}`, {
       ...options,
@@ -40,6 +43,7 @@ async function api(path, { token, ...options } = {}) {
   try { response = await request(token) } catch {
     throw new Error('Could not reach the API. Check that the backend is running and its URL is configured.')
   }
+  // A failed refresh leaves the original 401 response intact for normal handling.
   if (response.status === 401 && token) {
     try {
       const saved = JSON.parse(localStorage.getItem('ticket-session') || 'null')
@@ -70,6 +74,7 @@ function dateLabel(value) {
 }
 
 function App() {
+  // Keep the session in local storage so reloads retain authentication state.
   const [session, setSession] = useState(() => {
     try { return JSON.parse(localStorage.getItem('ticket-session') || 'null') } catch { return null }
   })
@@ -91,6 +96,7 @@ function App() {
   const [ticketCounts, setTicketCounts] = useState({})
   const accessToken = session?.access
 
+  /** Reload the event list using the current or explicitly supplied filters. */
   const reloadEvents = useCallback(async (activeFilters = filters) => {
     const params = new URLSearchParams()
     Object.entries(activeFilters).forEach(([key, value]) => value && params.set(key, value))
@@ -98,12 +104,14 @@ function App() {
     setEvents(await api(`/api/events${query ? `?${query}` : ''}`))
   }, [filters])
 
+  /** Clear bookings on sign-out, otherwise fetch bookings for the active session. */
   const reloadBookings = useCallback(async (currentSession = session) => {
     if (!currentSession?.access) { setBookings([]); return }
     setBookings(await api('/api/bookings/me', { token: currentSession.access }))
   }, [session])
 
   useEffect(() => {
+    // Ignore late responses after unmount so they cannot update stale component state.
     let mounted = true
     api('/api/health').then(() => mounted && setBackendOnline(true)).catch(() => mounted && setBackendOnline(false))
     api('/api/events').then((result) => mounted && setEvents(result)).catch((error) => mounted && setNotice(error.message)).finally(() => mounted && setLoading(false))
@@ -111,6 +119,7 @@ function App() {
   }, [])
 
   useEffect(() => {
+    // Refresh profile and staff status from the server instead of trusting stored roles.
     if (!accessToken) return undefined
     let mounted = true
     api('/api/auth/me', { token: accessToken }).then((profile) => {
@@ -129,6 +138,7 @@ function App() {
   }, [accessToken])
 
   useEffect(() => {
+    // Load private booking data whenever the active access token changes.
     if (!accessToken) return undefined
     let mounted = true
     api('/api/bookings/me', { token: accessToken }).then((result) => mounted && setBookings(result)).catch((error) => mounted && setNotice(error.message))
@@ -137,6 +147,7 @@ function App() {
 
   const confirmedCount = useMemo(() => bookings.filter((booking) => booking.status === 'confirmed').length, [bookings])
 
+  /** Register an account or sign in, then persist the server-confirmed profile. */
   async function submitAuth(event) {
     event.preventDefault()
     setBusy(true); setAuthError('')
@@ -161,6 +172,7 @@ function App() {
     finally { setBusy(false) }
   }
 
+  /** Remove local credentials and reset private UI state. */
   function signOut() {
     localStorage.removeItem('ticket-session')
     setSession(null); setBookings([]); setActivePage('events'); setNotice('You have signed out.')
@@ -178,6 +190,7 @@ function App() {
     finally { setLoading(false) }
   }
 
+  /** Ask the API to verify payment before showing the booking as confirmed. */
   async function confirmPayment(paymentResponse, eventItem, tickets) {
     try {
       const booking = await api('/api/payments/verify', {
@@ -198,6 +211,7 @@ function App() {
     }
   }
 
+  /** Create a booking and coordinate checkout, timeout, cancellation, and recovery. */
   async function book(eventItem) {
     if (!session?.access) { setActivePage('account'); setAuthError('Sign in to book tickets.'); return }
     const tickets = Number(ticketCounts[eventItem.id] || 1)
@@ -214,6 +228,8 @@ function App() {
       await loadRazorpayCheckout()
       let settled = false
       let checkoutTimeout
+      // A single settlement guard prevents checkout callbacks and timeout handlers
+      // from confirming or releasing the same reservation more than once.
       await new Promise((resolve) => {
         const failCheckout = async (message) => {
           if (settled) return
@@ -279,6 +295,7 @@ function App() {
     finally { setBusy(false) }
   }
 
+  /** Retry server-side verification when checkout completed but confirmation failed. */
   async function retryPaymentConfirmation() {
     if (!retryPayment || !bookingResult) return
     const eventItem = bookingResult.eventItem || { name: bookingResult.eventName }
@@ -288,6 +305,7 @@ function App() {
     } finally { setBusy(false) }
   }
 
+  /** Cancel a booking and refresh both the user's bookings and event inventory. */
   async function cancelBooking(booking) {
     setBusy(true); setNotice('')
     try {
@@ -298,6 +316,7 @@ function App() {
     finally { setBusy(false) }
   }
 
+  /** Populate the admin form from an event and switch into edit mode. */
   function startEdit(item) {
     setEditingId(item.id)
     setEventForm({
@@ -307,6 +326,7 @@ function App() {
     setActivePage('admin')
   }
 
+  /** Convert form values to API types and create or update the selected event. */
   async function saveEvent(event) {
     event.preventDefault(); setBusy(true); setNotice('')
     const payload = { ...eventForm, starts_at: new Date(eventForm.starts_at).toISOString(), ticket_price: Number(eventForm.ticket_price), seats_available: Number(eventForm.seats_available) }
@@ -321,6 +341,7 @@ function App() {
     finally { setBusy(false) }
   }
 
+  /** Confirm the action before asking the API to delete an event. */
   async function deleteEvent(item) {
     if (!window.confirm(`Delete “${item.name}”?`)) return
     setBusy(true)
@@ -331,6 +352,7 @@ function App() {
     finally { setBusy(false) }
   }
 
+  /** Prompt for a positive seat count and add it to the event inventory. */
   async function addSeats(item) {
     const seats = Number(window.prompt(`How many seats should be added to ${item.name}?`, '10'))
     if (!Number.isInteger(seats) || seats < 1) return

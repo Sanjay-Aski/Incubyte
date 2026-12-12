@@ -4,6 +4,7 @@ from .models import Event
 
 
 class StrictPositiveIntegerField(serializers.IntegerField):
+    """Accept JSON integers only, rejecting booleans and numeric strings."""
     def to_internal_value(self, data):
         if isinstance(data, bool) or not isinstance(data, int):
             raise serializers.ValidationError("A whole number is required.")
@@ -11,6 +12,7 @@ class StrictPositiveIntegerField(serializers.IntegerField):
 
 
 class EventSerializer(serializers.ModelSerializer):
+    """Define the event fields exposed by the API and validate event codes."""
     seats_available = StrictPositiveIntegerField(min_value=0)
 
     class Meta:
@@ -26,6 +28,7 @@ class EventSerializer(serializers.ModelSerializer):
         }
 
     def validate_event_code(self, value):
+        """Prevent codes that differ only by case from identifying two events."""
         normalized = value.strip()
         duplicates = Event.objects.filter(event_code__iexact=normalized)
         if self.instance:
@@ -36,4 +39,5 @@ class EventSerializer(serializers.ModelSerializer):
 
 
 class AddSeatsSerializer(serializers.Serializer):
+    """Validate a positive seat count for the administrator add-seats action."""
     seats = StrictPositiveIntegerField(min_value=1)

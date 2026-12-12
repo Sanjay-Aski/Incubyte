@@ -10,6 +10,7 @@ from .serializers import CurrentUserSerializer, RegisterSerializer
 
 @require_GET
 def health(request):
+    """Report API and database availability for health checks."""
     try:
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
@@ -19,17 +20,21 @@ def health(request):
 
 
 class RegisterView(generics.CreateAPIView):
+    """Create a user account without requiring an existing session."""
     serializer_class = RegisterSerializer
     permission_classes = [permissions.AllowAny]
 
 
 class LoginView(TokenObtainPairView):
+    """Issue access and refresh tokens for valid user credentials."""
     permission_classes = [permissions.AllowAny]
 
 
 class CurrentUserView(RetrieveAPIView):
+    """Return the profile belonging to the authenticated access token."""
     serializer_class = CurrentUserSerializer
     permission_classes = [IsAuthenticated]
 
     def get_object(self):
+        """Use the token's user instead of accepting a user ID from the URL."""
         return self.request.user

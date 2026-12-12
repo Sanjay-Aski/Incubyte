@@ -3,6 +3,7 @@ from django.db import models
 
 
 class Booking(models.Model):
+    """A confirmed or cancelled ticket purchase associated with one user and event."""
     class Status(models.TextChoices):
         CONFIRMED = "confirmed", "Confirmed"
         CANCELLED = "cancelled", "Cancelled"
@@ -22,10 +23,12 @@ class Booking(models.Model):
         ]
 
     def __str__(self):
+        """Summarize the booking for admin pages and logs."""
         return f"Booking {self.pk}: {self.tickets} ticket(s) for {self.event}"
 
 
 class PaymentAttempt(models.Model):
+    """Track a temporary seat reservation and its progress through payment."""
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
         PAID = "paid", "Paid"
