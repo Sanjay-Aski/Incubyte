@@ -4,6 +4,19 @@ import './App.css'
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
 const emptyFilters = { name: '', venue: '', category: '', date_from: '', date_to: '', price_min: '', price_max: '' }
 const emptyEvent = { event_code: '', name: '', venue: '', category: 'concert', starts_at: '', ticket_price: '', seats_available: '' }
+const RAZORPAY_CHECKOUT_URL = 'https://checkout.razorpay.com/v1/checkout.js'
+
+function loadRazorpayCheckout() {
+  if (window.Razorpay) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${RAZORPAY_CHECKOUT_URL}"]`)
+    const script = existing || document.createElement('script')
+    script.src = RAZORPAY_CHECKOUT_URL
+    script.onload = () => resolve()
+    script.onerror = () => reject(new Error('Could not load Razorpay checkout. Check your connection and try again.'))
+    if (!existing) document.body.appendChild(script)
+  })
+}
 
 function errorMessage(data) {
   if (typeof data === 'string') return data
@@ -68,6 +81,8 @@ function App() {
   const [filters, setFilters] = useState(emptyFilters)
   const [authError, setAuthError] = useState('')
   const [notice, setNotice] = useState('')
+  const [bookingResult, setBookingResult] = useState(null)
+  const [retryPayment, setRetryPayment] = useState(null)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [backendOnline, setBackendOnline] = useState(false)
@@ -157,16 +172,114 @@ function App() {
     finally { setLoading(false) }
   }
 
+  async function confirmPayment(paymentResponse, eventItem, tickets) {
+    try {
+      const booking = await api('/api/payments/verify', {
+        method: 'POST', token: session.access, body: JSON.stringify(paymentResponse),
+      })
+      setRetryPayment(null)
+      setBookingResult({ status: 'success', eventName: eventItem.name, eventItem, tickets, bookingId: booking.id })
+      await Promise.all([reloadEvents(), reloadBookings()]).catch((error) => setNotice(error.message))
+    } catch (error) {
+      setRetryPayment(paymentResponse)
+      setBookingResult({
+        status: 'failure',
+        eventName: eventItem.name,
+        eventItem,
+        tickets,
+        message: `${error.message} Your payment reservation is being held while you retry confirmation.`,
+      })
+    }
+  }
+
   async function book(eventItem) {
     if (!session?.access) { setActivePage('account'); setAuthError('Sign in to book tickets.'); return }
     const tickets = Number(ticketCounts[eventItem.id] || 1)
     setBusy(true); setNotice('')
+    setBookingResult(null); setRetryPayment(null)
+    let order = null
     try {
-      await api(`/api/events/${eventItem.id}/book`, { method: 'POST', token: session.access, body: JSON.stringify({ tickets }) })
-      setNotice(`${tickets} ticket${tickets === 1 ? '' : 's'} booked for ${eventItem.name}.`)
-      await Promise.all([reloadEvents(), reloadBookings()])
-    } catch (error) { setNotice(error.message) }
+      order = await api(`/api/events/${eventItem.id}/book`, { method: 'POST', token: session.access, body: JSON.stringify({ tickets }) })
+      if (!order.order_id) {
+        setBookingResult({ status: 'success', eventName: eventItem.name, eventItem, tickets, bookingId: order.id })
+        await Promise.all([reloadEvents(), reloadBookings()]).catch((error) => setNotice(error.message))
+        return
+      }
+      await loadRazorpayCheckout()
+      let settled = false
+      let checkoutTimeout
+      await new Promise((resolve) => {
+        const failCheckout = async (message) => {
+          if (settled) return
+          settled = true
+          window.clearTimeout(checkoutTimeout)
+          try {
+            const released = await api('/api/payments/cancel', {
+              method: 'POST', token: session.access,
+              body: JSON.stringify({ razorpay_order_id: order.order_id }),
+            })
+            if (!released?.released) {
+              setRetryPayment({ razorpay_order_id: order.order_id })
+              message += ' If you completed payment, check its status to finish booking.'
+            }
+          } catch {
+            setRetryPayment({ razorpay_order_id: order.order_id })
+            message += ' Your seats remain reserved temporarily while Razorpay checks the payment status.'
+          }
+          setBookingResult({ status: 'failure', eventName: eventItem.name, eventItem, tickets, message })
+          await reloadEvents().catch((error) => setNotice(error.message))
+          resolve()
+        }
+        const checkout = new window.Razorpay({
+          key: order.key_id,
+          amount: order.amount,
+          currency: order.currency,
+          name: 'Gather',
+          description: `${tickets} ticket${tickets === 1 ? '' : 's'} for ${eventItem.name}`,
+          order_id: order.order_id,
+          prefill: { name: session.username },
+          theme: { color: '#fa634d' },
+          handler: async (paymentResponse) => {
+            if (settled) return
+            settled = true
+            window.clearTimeout(checkoutTimeout)
+            await confirmPayment(paymentResponse, eventItem, tickets)
+            resolve()
+          },
+          modal: { ondismiss: () => { void failCheckout('Payment was cancelled. No ticket was booked.') } },
+        })
+        checkout.on('payment.failed', (response) => {
+          const message = response?.error?.description || 'Razorpay rejected the payment. No ticket was booked.'
+          void failCheckout(message)
+        })
+        checkoutTimeout = window.setTimeout(() => {
+          void failCheckout('Checkout timed out. No ticket was booked.')
+          checkout.close()
+        }, Math.max(0, new Date(order.attempt_expires_at).getTime() - Date.now()))
+        checkout.open()
+      })
+    } catch (error) {
+      if (order?.order_id) {
+        try {
+          await api('/api/payments/cancel', {
+            method: 'POST', token: session.access,
+            body: JSON.stringify({ razorpay_order_id: order.order_id }),
+          })
+        } catch { /* The backend releases stale reservations after checking Razorpay. */ }
+        await reloadEvents().catch((reloadError) => setNotice(reloadError.message))
+      }
+      setBookingResult({ status: 'failure', eventName: eventItem.name, eventItem, tickets, message: error.message })
+    }
     finally { setBusy(false) }
+  }
+
+  async function retryPaymentConfirmation() {
+    if (!retryPayment || !bookingResult) return
+    const eventItem = bookingResult.eventItem || { name: bookingResult.eventName }
+    setBusy(true)
+    try {
+      await confirmPayment(retryPayment, eventItem, bookingResult.tickets)
+    } finally { setBusy(false) }
   }
 
   async function cancelBooking(booking) {
@@ -275,6 +388,23 @@ function App() {
 
         {activePage === 'admin' && session?.isStaff && <section className="content-page admin-page"><div className="section-heading"><div><span className="eyebrow">HOST TOOLS</span><h2>{editingId ? 'Edit this' : 'Create a'} <em>moment.</em></h2></div></div>{notice && <div className="notice" role="status"><span>{notice}</span><button onClick={() => setNotice('')}>×</button></div>}<form className="event-form" onSubmit={saveEvent}><label>Event code<input required value={eventForm.event_code} onChange={(e) => setEventForm({ ...eventForm, event_code: e.target.value })} /></label><label>Event name<input required value={eventForm.name} onChange={(e) => setEventForm({ ...eventForm, name: e.target.value })} /></label><label>Venue<input required value={eventForm.venue} onChange={(e) => setEventForm({ ...eventForm, venue: e.target.value })} /></label><label>Category<select value={eventForm.category} onChange={(e) => setEventForm({ ...eventForm, category: e.target.value })}><option value="concert">Concert</option><option value="conference">Conference</option><option value="sports">Sports</option><option value="theatre">Theatre</option><option value="other">Other</option></select></label><label>Date and time<input required type="datetime-local" value={eventForm.starts_at} onChange={(e) => setEventForm({ ...eventForm, starts_at: e.target.value })} /></label><label>Ticket price<input required min="0" step="0.01" type="number" value={eventForm.ticket_price} onChange={(e) => setEventForm({ ...eventForm, ticket_price: e.target.value })} /></label><label>Available seats<input required min="0" step="1" type="number" value={eventForm.seats_available} onChange={(e) => setEventForm({ ...eventForm, seats_available: e.target.value })} /></label><div className="form-actions"><button disabled={busy} className="button button-dark">{editingId ? 'Save changes' : 'Publish event'} <span>↗</span></button>{editingId && <button type="button" className="button button-outline" onClick={() => { setEditingId(null); setEventForm(emptyEvent) }}>Stop editing</button>}</div></form></section>}
       </main>
+      {bookingResult && <div className="booking-result-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setBookingResult(null) }}>
+        <section className={`booking-result-card ${bookingResult.status}`} role="dialog" aria-modal="true" aria-labelledby="booking-result-title">
+          <button className="booking-result-close" aria-label="Close message" onClick={() => setBookingResult(null)}>×</button>
+          <div className={`result-symbol ${bookingResult.status}`} aria-hidden="true">{bookingResult.status === 'success' ? '✓' : '!'}</div>
+          <span className="eyebrow">{bookingResult.status === 'success' ? 'YOU’RE ALL SET' : retryPayment ? 'PAYMENT NEEDS CONFIRMATION' : 'PAYMENT NOT COMPLETED'}</span>
+          <h2 id="booking-result-title">{bookingResult.status === 'success' ? 'Ticket booked.' : retryPayment ? 'We’re checking your payment.' : 'We couldn’t book that.'}</h2>
+          <p>{bookingResult.status === 'success'
+            ? `${bookingResult.tickets} ticket${bookingResult.tickets === 1 ? '' : 's'} for ${bookingResult.eventName} are confirmed.`
+            : bookingResult.message}</p>
+          {bookingResult.status === 'success'
+            ? <button className="button button-dark result-action" onClick={() => { setBookingResult(null); setActivePage('bookings') }}>View my bookings <span>↗</span></button>
+            : <div className="result-actions">
+              {retryPayment && <button disabled={busy} className="button button-dark" onClick={retryPaymentConfirmation}>{busy ? 'Checking…' : 'Retry confirmation'}</button>}
+              <button className="button button-outline" onClick={() => setBookingResult(null)}>Back to events</button>
+            </div>}
+        </section>
+      </div>}
       <footer className="footer"><a className="brand" href="#events" onClick={() => setActivePage('events')}><span className="brand-mark">g</span><span>gather<span className="brand-dot">.</span></span></a><span>Make a little time for a lot of life.</span><span>© {new Date().getFullYear()} Gather</span></footer>
     </div>
   )

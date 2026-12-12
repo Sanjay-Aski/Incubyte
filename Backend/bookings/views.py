@@ -1,14 +1,114 @@
+import base64
+import hashlib
+import hmac
+import json
+import uuid
+from datetime import timedelta
+from decimal import Decimal
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import generics, permissions, status
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import APIException, NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from events.models import Event
 
-from .models import Booking
+from .models import Booking, PaymentAttempt
 from .serializers import BookingSerializer, CreateBookingSerializer
+
+
+RAZORPAY_API_URL = "https://api.razorpay.com/v1"
+PAYMENT_HOLD_DURATION = timedelta(minutes=15)
+
+
+class PaymentGatewayError(APIException):
+    status_code = status.HTTP_502_BAD_GATEWAY
+    default_detail = "The payment provider could not complete the request. Please try again."
+    default_code = "payment_gateway_error"
+
+
+class PaymentConfigurationError(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = "Online payments are not configured. Add Razorpay test keys to the backend environment."
+    default_code = "payment_not_configured"
+
+
+def razorpay_request(path, method="GET", payload=None):
+    key_id = getattr(settings, "RAZORPAY_KEY_ID", "")
+    key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
+    if not key_id or not key_secret:
+        raise PaymentConfigurationError()
+
+    credentials = f"{key_id}:{key_secret}".encode("utf-8")
+    headers = {"Authorization": f"Basic {base64.b64encode(credentials).decode('ascii')}"}
+    body = None
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = Request(f"{RAZORPAY_API_URL}{path}", data=body, headers=headers, method=method)
+    try:
+        with urlopen(request, timeout=15) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
+        try:
+            details = json.loads(error.read().decode("utf-8"))
+            message = details.get("error", {}).get("description")
+        except (ValueError, AttributeError):
+            message = None
+        raise PaymentGatewayError(message or "Razorpay rejected the payment request.") from error
+    except (URLError, TimeoutError, ValueError) as error:
+        raise PaymentGatewayError() from error
+
+
+def order_payments(order_id):
+    result = razorpay_request(f"/orders/{order_id}/payments")
+    return result.get("items", []) if isinstance(result, dict) else []
+
+
+def release_payment_attempt(attempt_id, final_status):
+    """Release a pending seat hold once a Razorpay order has no active payment."""
+    attempt = PaymentAttempt.objects.filter(pk=attempt_id).only("event_id", "order_id").first()
+    if not attempt:
+        return False
+    with transaction.atomic():
+        event = Event.objects.select_for_update().get(pk=attempt.event_id)
+        attempt = PaymentAttempt.objects.select_for_update().get(pk=attempt_id)
+        if attempt.status != PaymentAttempt.Status.PENDING:
+            return False
+        attempt.status = final_status
+        attempt.save(update_fields=["status"])
+        event.seats_available += attempt.tickets
+        event.save(update_fields=["seats_available", "updated_at"])
+        return True
+
+
+def expire_stale_payment_attempts(event_id):
+    """Free old reservations only when Razorpay confirms no payment is active."""
+    stale = PaymentAttempt.objects.filter(
+        event_id=event_id, status=PaymentAttempt.Status.PENDING, expires_at__lte=timezone.now()
+    ).values_list("id", "order_id")
+    for attempt_id, order_id in stale.iterator():
+        if order_id:
+            try:
+                payments = order_payments(order_id)
+            except (PaymentGatewayError, PaymentConfigurationError):
+                continue
+            # Checkout is closed by the client after the hold duration. Keep a
+            # stale reservation if Razorpay reports a payment still in progress.
+            if any(payment.get("status") != "failed" for payment in payments):
+                continue
+        release_payment_attempt(attempt_id, PaymentAttempt.Status.EXPIRED)
+
+
+def payment_callback_response(booking, created):
+    response = BookingSerializer(booking).data
+    response["booking_created"] = created
+    return response
 
 
 class MyBookingsView(generics.ListAPIView):
@@ -25,6 +125,8 @@ class CreateBookingView(APIView):
     def post(self, request, event_id):
         serializer = CreateBookingSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        expire_stale_payment_attempts(event_id)
+        tickets = serializer.validated_data["tickets"]
         with transaction.atomic():
             try:
                 event = Event.objects.select_for_update().get(pk=event_id)
@@ -32,18 +134,157 @@ class CreateBookingView(APIView):
                 raise NotFound("Event not found.")
             if event.starts_at <= timezone.now():
                 raise ValidationError({"event": "This event has already started."})
-            tickets = serializer.validated_data["tickets"]
             if tickets > event.seats_available:
                 raise ValidationError({"tickets": "There are not enough seats available."})
+            total_price = event.ticket_price * tickets
+            amount_paise = int((total_price * Decimal("100")).quantize(Decimal("1")))
+            if 0 < amount_paise < 100:
+                raise ValidationError({"tickets": "Razorpay requires a payment total of at least ₹1.00."})
             event.seats_available -= tickets
             event.save(update_fields=["seats_available", "updated_at"])
-            booking = Booking.objects.create(
+            if total_price == 0:
+                booking = Booking.objects.create(
+                    user=request.user,
+                    event=event,
+                    tickets=tickets,
+                    total_price=total_price,
+                )
+                return Response(BookingSerializer(booking).data, status=status.HTTP_201_CREATED)
+            attempt = PaymentAttempt.objects.create(
                 user=request.user,
                 event=event,
                 tickets=tickets,
-                total_price=event.ticket_price * tickets,
+                total_price=total_price,
+                receipt=uuid.uuid4().hex,
+                expires_at=timezone.now() + PAYMENT_HOLD_DURATION,
             )
-        return Response(BookingSerializer(booking).data, status=status.HTTP_201_CREATED)
+        try:
+            order = razorpay_request("/orders", method="POST", payload={
+                "amount": amount_paise,
+                "currency": "INR",
+                "receipt": attempt.receipt,
+                "notes": {"event_id": str(event.pk), "user_id": str(request.user.pk)},
+            })
+            if not isinstance(order, dict):
+                raise PaymentGatewayError("Razorpay returned an invalid order response.")
+            order_id = order.get("id")
+            if not order_id:
+                raise PaymentGatewayError("Razorpay did not return an order ID.")
+            attempt.order_id = order_id
+            attempt.save(update_fields=["order_id"])
+        except (PaymentGatewayError, APIException):
+            release_payment_attempt(attempt.pk, PaymentAttempt.Status.FAILED)
+            raise
+        return Response({
+            "key_id": settings.RAZORPAY_KEY_ID,
+            "order_id": order_id,
+            "amount": amount_paise,
+            "currency": "INR",
+            "event_name": event.name,
+            "tickets": tickets,
+            "attempt_expires_at": attempt.expires_at,
+        }, status=status.HTTP_201_CREATED)
+
+
+class VerifyPaymentView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        order_id = request.data.get("razorpay_order_id")
+        payment_id = request.data.get("razorpay_payment_id")
+        signature = request.data.get("razorpay_signature")
+        if not isinstance(order_id, str) or not order_id:
+            raise ValidationError({"payment": "A Razorpay order ID is required."})
+
+        attempt = PaymentAttempt.objects.filter(order_id=order_id, user=request.user).first()
+        if not attempt:
+            raise NotFound("Payment order not found.")
+        if payment_id:
+            if not isinstance(payment_id, str) or not isinstance(signature, str) or not signature:
+                raise ValidationError({"payment": "Razorpay payment details are incomplete."})
+            key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
+            expected_signature = hmac.new(
+                key_secret.encode("utf-8"),
+                f"{attempt.order_id}|{payment_id}".encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            if not key_secret or not hmac.compare_digest(expected_signature, signature):
+                raise ValidationError({"payment": "Payment signature is invalid."})
+        else:
+            # Recovery path for a captured payment when checkout closed before
+            # the browser could deliver its signed callback.
+            captured = next(
+                (item for item in order_payments(attempt.order_id) if item.get("status") == "captured"),
+                None,
+            )
+            payment_id = captured.get("id") if captured else None
+            if not payment_id:
+                raise ValidationError({"payment": "Razorpay has not confirmed a captured payment for this order."})
+
+        payment = razorpay_request(f"/payments/{payment_id}")
+        expected_paise = int((attempt.total_price * Decimal("100")).quantize(Decimal("1")))
+        if not isinstance(payment, dict):
+            raise PaymentGatewayError("Razorpay returned an invalid payment response.")
+        if (
+            payment.get("order_id") != attempt.order_id
+            or payment.get("amount") != expected_paise
+            or payment.get("currency") != "INR"
+        ):
+            raise ValidationError({"payment": "The payment details do not match this ticket order."})
+        if payment.get("status") == "authorized":
+            payment = razorpay_request(
+                f"/payments/{payment_id}/capture",
+                method="POST",
+                payload={"amount": expected_paise, "currency": "INR"},
+            )
+        if (
+            not isinstance(payment, dict)
+            or payment.get("order_id") != attempt.order_id
+            or payment.get("amount") != expected_paise
+            or payment.get("currency") != "INR"
+            or payment.get("status") != "captured"
+        ):
+            raise ValidationError({"payment": "Razorpay has not confirmed a captured payment for this order."})
+
+        with transaction.atomic():
+            event = Event.objects.select_for_update().get(pk=attempt.event_id)
+            attempt = PaymentAttempt.objects.select_for_update().get(pk=attempt.pk)
+            if attempt.status == PaymentAttempt.Status.PAID:
+                if attempt.payment_id != payment_id:
+                    raise ValidationError({"payment": "This order was already completed with another payment."})
+                return Response(payment_callback_response(attempt.booking, created=False))
+            if attempt.status != PaymentAttempt.Status.PENDING:
+                raise ValidationError({"payment": "This payment reservation is no longer active. Please contact support."})
+            booking = Booking.objects.create(
+                user=request.user,
+                event=event,
+                tickets=attempt.tickets,
+                total_price=attempt.total_price,
+            )
+            attempt.status = PaymentAttempt.Status.PAID
+            attempt.payment_id = payment_id
+            attempt.booking = booking
+            attempt.save(update_fields=["status", "payment_id", "booking"])
+        return Response(payment_callback_response(booking, created=True), status=status.HTTP_201_CREATED)
+
+
+class CancelPaymentAttemptView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        order_id = request.data.get("razorpay_order_id")
+        if not isinstance(order_id, str) or not order_id:
+            raise ValidationError({"payment": "A Razorpay order ID is required."})
+        attempt = PaymentAttempt.objects.filter(order_id=order_id, user=request.user).first()
+        if not attempt:
+            raise NotFound("Payment order not found.")
+        if attempt.status != PaymentAttempt.Status.PENDING:
+            return Response({"released": False})
+        payments = order_payments(order_id)
+        if any(payment.get("status") != "failed" for payment in payments):
+            raise ValidationError({"payment": "This order has a payment in progress and its seats are still reserved."})
+        released = release_payment_attempt(attempt.pk, PaymentAttempt.Status.FAILED)
+        return Response({"released": released})
 
 
 class CancelBookingView(APIView):

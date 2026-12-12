@@ -10,11 +10,13 @@ The cases describe expected behavior, not a required implementation or fixed HTT
 - Register and log in users. Use token-based authentication to protect the endpoints that require it.
 - Store events with a unique ID and event code, name, venue, category, date/time, ticket price, and available seats.
 - Provide the listed event routes: create, list upcoming, search by name/venue/category/date/price, update, delete, and add seats. Creating, updating, deleting, and adding seats are admin-only.
-- Provide the listed booking routes: book tickets, list the current user's bookings, and cancel a booking. A user may cancel only their own booking.
+- Provide the listed booking routes: initiate ticket checkout, list the current user's bookings, and cancel a booking. A user may cancel only their own booking.
 - Event codes must be unique. Duplicate codes on create or update are rejected with a clear error.
 - A booking request must contain a whole-number ticket count of at least one and no more than the available seats. Invalid requests are rejected clearly and do not change available seats.
 - Past events cannot be booked.
-- A successful booking records its user, event, ticket count, total price calculated using the ticket price at booking time, booking date/time, and `confirmed` status.
+- A paid booking is created only after the backend validates the Razorpay signature and confirms the captured amount, currency, and order. It records the user, event, ticket count, total price calculated using the ticket price at checkout time, booking date/time, and `confirmed` status.
+- Checkout reserves the requested seats while payment is pending. Failed or safely cancelled checkout releases the reservation; a captured payment is never treated as a failed attempt.
+- Free events can be booked without opening Razorpay Checkout. Paid orders below Razorpay's minimum amount are rejected without changing inventory.
 - A booking may be cancelled only before the event starts. Cancellation sets its status to `cancelled`, restores its seats, and cannot be repeated.
 
 ### Frontend
@@ -98,8 +100,8 @@ Cases marked **Core** directly verify a stated brief requirement. Cases marked *
 
 | ID | Priority | Given / When | Expected result |
 |---|---|---|---|
-| BOOK-01 | Core | Authenticated user books 1 ticket for an upcoming event with seats available. | Booking is stored as confirmed, linked to that user/event, and available seats decrease by 1. |
-| BOOK-02 | Core | Book multiple tickets, with enough seats available. | Booking records the requested whole-number count and seats decrease by exactly that count. |
+| BOOK-01 | Core | Authenticated user completes payment for 1 ticket for an upcoming event with seats available. | After payment verification, booking is stored as confirmed, linked to that user/event, and available seats decrease by 1. |
+| BOOK-02 | Core | Complete payment for multiple tickets, with enough seats available. | Booking records the requested whole-number count and seats decrease by exactly that count. |
 | BOOK-03 | Core | Book exactly the number of seats remaining. | Booking succeeds and remaining seats become zero. |
 | BOOK-04 | Core | Request 0, a negative number, a fraction, a string, null, or a missing ticket count. | Request is rejected clearly; no booking is created and seat count is unchanged. |
 | BOOK-05 | Core | Request more tickets than remain, or book when sold out. | Request is rejected clearly; no booking is created and seats do not become negative/change. |
@@ -111,6 +113,22 @@ Cases marked **Core** directly verify a stated brief requirement. Cases marked *
 | BOOK-11 | Recommended | Two users concurrently request the last available seat(s), with combined demand greater than inventory. | Successful bookings never exceed inventory; losing request(s) fail cleanly; no negative seat count or partial booking is left. |
 | BOOK-12 | Recommended | Repeat the same booking request after a timeout/retry. | Behavior follows the documented retry/idempotency contract; it must not silently create unintended duplicate bookings. |
 | BOOK-13 | Recommended | Book two different events and inspect the resulting records. | Each booking has the correct user, event, count, total, timestamp, and status; records do not cross-link. |
+
+#### Payment and checkout
+
+| ID | Priority | Given / When | Expected result |
+|---|---|---|---|
+| PAY-01 | Core | Authenticated user requests checkout for a paid event. | Backend creates a Razorpay order using its own event price, stores a pending payment attempt, and reserves seats; no confirmed booking exists yet. Amount is sent in INR paise. |
+| PAY-02 | Core | Create a paid checkout without authentication or with an invalid ticket count. | Request is denied; no Razorpay order, payment attempt, booking, or inventory change occurs. |
+| PAY-03 | Core | Submit a valid Razorpay signature for a captured payment with the matching order, INR currency, and amount. | Backend creates exactly one confirmed booking with the checkout-time price; inventory reflects the reservation exactly once. Repeating verification returns the same booking without duplicating it. |
+| PAY-04 | Core | Submit a missing or invalid Razorpay signature. | Verification is rejected; no confirmed booking is created and the pending seat reservation remains unchanged. |
+| PAY-05 | Core | Submit a signed payment whose Razorpay order, amount, or currency does not match, or whose status is neither authorized nor captured. | Verification is rejected; no confirmed booking is created and no seats are released. An authorized payment is captured server-side before confirmation. |
+| PAY-06 | Core | Razorpay keys are missing, or order creation fails. | User receives a clear failure; no booking is created and any seat reservation from the failed attempt is restored. |
+| PAY-07 | Recommended | Cancel/dismiss checkout after Razorpay reports no active payment. | Pending attempt is marked failed and its seats are released exactly once. |
+| PAY-08 | Recommended | Cancel checkout while Razorpay reports an authorized or captured payment. | Cancellation cannot release the reservation. A captured payment can be recovered and verified before booking. |
+| PAY-09 | Recommended | A pending attempt expires with no payment or only failed payments recorded. | Seats are restored once; attempts with an active payment are left reserved. |
+| PAY-10 | Recommended | Book a free event or request a paid total below INR 1.00. | Free booking succeeds without Razorpay; a below-minimum paid checkout is rejected without a reservation or provider request. |
+| PAY-11 | Recommended | Razorpay captures payment but the browser callback is lost. The owner retries verification using the order ID. | Backend looks up that owner's order at Razorpay, confirms the captured payment details, and creates one booking; other users cannot use the recovery path. |
 
 ### E. My bookings and cancellation
 
@@ -135,10 +153,11 @@ Cases marked **Core** directly verify a stated brief requirement. Cases marked *
 | UI-03 | Core | Use name, venue, category, date, and price filters. | UI sends/combines the selected filters correctly and displays the matching results. |
 | UI-04 | Core | View an upcoming event with seats remaining. | Book control is enabled; user can choose a ticket count and submit. |
 | UI-05 | Core | View a sold-out event or an event that has started. | Book control is disabled and cannot submit a booking. |
-| UI-06 | Core | Submit a booking successfully or receive a booking validation error. | UI reflects success/current availability or displays the server error; it does not falsely show a successful booking. |
+| UI-06 | Core | Complete payment successfully or receive a booking/payment error. | UI shows the success animation only after backend verification; failures show a rejection message and never claim the ticket was booked. |
 | UI-07 | Core | Open My Bookings as a logged-in user. | Only the current user's bookings appear, with correct ticket count/status/total as provided by the API. |
 | UI-08 | Core | View a cancellable booking, then cancel it; also view a non-cancellable booking. | Cancel control is available only when allowed; after success the UI refreshes status and available seats. |
 | UI-09 | Core | Sign in as admin and as a normal user; resize to narrow and wide viewports. | Admin management UI is available only to admins; layout and core actions remain usable responsively. |
+| UI-10 | Core | Complete or fail Razorpay Checkout, dismiss it, and retry confirmation after a temporary API error. | Success/failure animation and message match the verified booking state; an uncertain captured payment can be retried without creating a duplicate booking. |
 
 ### G. Generated security and data-integrity checks
 
@@ -147,12 +166,13 @@ These are recommended checks inspired by OWASP's guidance to verify both role-le
 | ID | Priority | Given / When | Expected result |
 |---|---|---|---|
 | SEC-01 | Recommended | Change a booking/event ID in a request to another valid record's ID. | The caller cannot read/change another user's private booking or perform an unauthorized action on an event. |
-| SEC-02 | Recommended | Send extra fields such as `total_price`, `status`, `user_id`, or `available_seats` when booking. | Server-controlled fields cannot be forged; totals/status/ownership/inventory are set from trusted data and rules. |
+| SEC-02 | Recommended | Send extra fields such as `total_price`, `status`, `user_id`, `available_seats`, or a client-supplied payment amount when booking. | Server-controlled fields cannot be forged; totals/status/ownership/inventory are set from trusted data and rules. |
 | SEC-03 | Recommended | Submit HTML/script-like strings in event text fields and render them in the UI. | Content is safely rendered/escaped and does not execute as script. |
 | SEC-04 | Recommended | Submit oversized strings, deeply malformed values, or unusual Unicode to text/search fields. | Request is validated safely; the service returns a controlled response and remains available. |
 | SEC-05 | Recommended | Inspect registration/login/bookings responses and error payloads. | No password hash, secret key, raw token, or another user's private booking data is exposed. |
 | SEC-06 | Recommended | Trigger a database/validation failure partway through booking or cancellation. | Operation is atomic: booking/status and seat count either both change or neither changes. |
 | SEC-07 | Recommended | Run booking/cancellation inventory cases against the persistent test database with parallel requests. | Database constraints/transaction behavior preserve seat and booking invariants under contention. |
+| SEC-08 | Core | Inspect frontend bundles, API responses, logs, and error payloads for payment credentials. | Razorpay key secret is only read by the backend and never returned to the browser or exposed in responses. |
 
 ## 4. Suggested TDD order
 
