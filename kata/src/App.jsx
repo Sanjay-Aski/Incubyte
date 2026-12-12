@@ -172,6 +172,12 @@ function App() {
     finally { setLoading(false) }
   }
 
+  async function clearFilters() {
+    setFilters(emptyFilters); setLoading(true); setNotice('')
+    try { await reloadEvents(emptyFilters) } catch (error) { setNotice(error.message) }
+    finally { setLoading(false) }
+  }
+
   async function confirmPayment(paymentResponse, eventItem, tickets) {
     try {
       const booking = await api('/api/payments/verify', {
@@ -362,13 +368,13 @@ function App() {
           </section>
 
           <section className="events-section" id="events">
-            <div className="section-heading"><div><span className="eyebrow">THE GOOD STUFF</span><h2>Find your next <em>thing.</em></h2></div><span className="results-label">{events.length} upcoming {events.length === 1 ? 'event' : 'events'}</span></div>
+            <div className="section-heading"><div><span className="eyebrow">THE GOOD STUFF</span><h2>Find your next <em>thing.</em></h2></div><div className="results-summary">{Object.values(filters).some((value) => value.trim()) && <button type="button" className="clear-filter-button" disabled={loading} onClick={clearFilters}>Clear filters</button>}<span className="results-label">{events.length} upcoming {events.length === 1 ? 'event' : 'events'}</span></div></div>
             <form className="filter-panel" onSubmit={submitFilters}>
-              <label className="filter-field"><span>I'm looking for</span><input value={filters.name} onChange={(e) => setFilters({ ...filters, name: e.target.value })} placeholder="A concert, a meetup..." /></label>
-              <label className="filter-field"><span>Where</span><input value={filters.venue} onChange={(e) => setFilters({ ...filters, venue: e.target.value })} placeholder="Venue or city" /></label>
+              <label className="filter-field"><span>I'm looking for</span><input maxLength="180" value={filters.name} onChange={(e) => setFilters({ ...filters, name: e.target.value })} placeholder="A concert, a meetup..." /></label>
+              <label className="filter-field"><span>Where</span><input maxLength="180" value={filters.venue} onChange={(e) => setFilters({ ...filters, venue: e.target.value })} placeholder="Venue or city" /></label>
               <label className="filter-field filter-category"><span>Category</span><select value={filters.category} onChange={(e) => setFilters({ ...filters, category: e.target.value })}><option value="">Anything</option><option value="concert">Concert</option><option value="conference">Conference</option><option value="sports">Sports</option><option value="theatre">Theatre</option><option value="other">Other</option></select></label>
-              <button className="button button-dark search-button" type="submit">Search <span>↗</span></button>
-              <details className="more-filters"><summary>More filters</summary><div className="advanced-filters"><label>From<input type="date" value={filters.date_from} onChange={(e) => setFilters({ ...filters, date_from: e.target.value })} /></label><label>To<input type="date" value={filters.date_to} onChange={(e) => setFilters({ ...filters, date_to: e.target.value })} /></label><label>Min price<input type="number" min="0" step="0.01" value={filters.price_min} onChange={(e) => setFilters({ ...filters, price_min: e.target.value })} placeholder="₹0" /></label><label>Max price<input type="number" min="0" step="0.01" value={filters.price_max} onChange={(e) => setFilters({ ...filters, price_max: e.target.value })} placeholder="Any" /></label></div></details>
+              <button className="button button-dark search-button" type="submit" disabled={loading}>{loading ? 'Searching…' : <>Search <span>↗</span></>}</button>
+              <details className="more-filters"><summary>More filters</summary><div className="advanced-filters"><label>From<input type="date" max={filters.date_to || undefined} value={filters.date_from} onChange={(e) => setFilters({ ...filters, date_from: e.target.value })} /></label><label>To<input type="date" min={filters.date_from || undefined} value={filters.date_to} onChange={(e) => setFilters({ ...filters, date_to: e.target.value })} /></label><label>Min price<input type="number" min="0" max={filters.price_max || undefined} step="0.01" value={filters.price_min} onChange={(e) => setFilters({ ...filters, price_min: e.target.value })} placeholder="₹0" /></label><label>Max price<input type="number" min={filters.price_min || '0'} max="99999999.99" step="0.01" value={filters.price_max} onChange={(e) => setFilters({ ...filters, price_max: e.target.value })} placeholder="Any" /></label></div></details>
             </form>
 
             {notice && <div className="notice" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss">×</button></div>}
@@ -378,7 +384,7 @@ function App() {
                 <div className={`event-art event-art-${index % 4}`}><span className="event-date-chip">{new Date(item.starts_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span><span className="event-symbol">{['✳', '◒', '✦', '◉'][index % 4]}</span><span className="event-art-caption">{item.category}</span></div>
                 <div className="event-card-body"><div className="event-card-top"><span className="category-label">{item.category}</span><span className={soldOut ? 'seats sold' : 'seats'}>{soldOut ? 'Sold out' : `${item.seats_available} spots left`}</span></div><h3>{item.name}</h3><p className="event-venue">↗ {item.venue}</p><p className="event-time">{dateLabel(item.starts_at)}</p><div className="event-card-bottom"><strong>{money(item.ticket_price)}<small> / ticket</small></strong><div className="booking-actions">{!soldOut && <input aria-label={`Tickets for ${item.name}`} type="number" min="1" max={item.seats_available} value={ticketCounts[item.id] ?? 1} onChange={(e) => setTicketCounts({ ...ticketCounts, [item.id]: e.target.value })} />}{session?.isStaff && <button className="icon-button" onClick={() => startEdit(item)} aria-label={`Edit ${item.name}`}>✎</button>}{session?.isStaff && <button className="icon-button" onClick={() => addSeats(item)} aria-label={`Add seats to ${item.name}`}>＋</button>}{session?.isStaff && <button className="icon-button danger" onClick={() => deleteEvent(item)} aria-label={`Delete ${item.name}`}>×</button>}<button className="button button-dark book-button" disabled={busy || soldOut} onClick={() => book(item)}>{soldOut ? 'Sold out' : 'Book'} <span>↗</span></button></div></div></div>
               </article>
-            })}</div> : <div className="empty-state"><span className="empty-icon">✳</span><h3>No events found just yet.</h3><p>Try another search, or clear a filter to see what's coming up.</p><button className="button button-outline" onClick={() => { setFilters(emptyFilters); reloadEvents(emptyFilters) }}>Clear filters</button></div>}
+            })}</div> : <div className="empty-state"><span className="empty-icon">✳</span><h3>No events found just yet.</h3><p>Try another search, or clear a filter to see what's coming up.</p><button className="button button-outline" onClick={clearFilters}>Clear filters</button></div>}
           </section>
         </>}
 
