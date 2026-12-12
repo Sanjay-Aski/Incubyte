@@ -52,13 +52,14 @@ jobs:
       - name: Run Django checks and backend tests
         working-directory: Backend
         env:
-          DJANGO_SECRET_KEY: ci-only-secret-key-for-checks
+          DJANGO_SECRET_KEY: ci-only-secret-key-for-checks-12345678901234567890
           DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
           POSTGRES_DB: tickets
           POSTGRES_USER: tickets
           POSTGRES_PASSWORD: test-password
           POSTGRES_HOST: 127.0.0.1
         run: |
+          python manage.py collectstatic --noinput
           python manage.py check
           python manage.py makemigrations --check --dry-run
           python manage.py test

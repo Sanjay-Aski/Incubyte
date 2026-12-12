@@ -1,17 +1,17 @@
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
-from django.test import SimpleTestCase
+from django.test import TestCase
 
 
 User = get_user_model()
 
 
-class HealthEndpointTests(SimpleTestCase):
+class HealthEndpointTests(TestCase):
     def test_health_returns_ok(self):
         response = self.client.get('/api/health')
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {'status': 'ok'})
+        self.assertEqual(response.json(), {'status': 'ok', 'database': 'ok'})
 
 
 class AuthenticationApiTests(APITestCase):
