@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import '@testing-library/jest-dom/vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.jsx'
 
@@ -123,6 +124,14 @@ describe('event discovery and filters', () => {
     expect(screen.getByText('API connected')).toBeTruthy()
   })
 
+  it('renders each event in a multi-event response and updates the event count', async () => {
+    renderApp({ events: [eventRecord(), eventRecord({ id: 8, name: 'Quiet Reading Club', category: 'other' })] })
+
+    expect(await screen.findByRole('heading', { name: 'The Tuesday Jam' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Quiet Reading Club' })).toBeTruthy()
+    expect(screen.getByText('2 upcoming events')).toBeTruthy()
+  })
+
   it('shows an API error when events cannot be loaded', async () => {
     renderApp({ overrides: { 'GET /api/events': () => apiResponse({ detail: 'Events are temporarily unavailable.' }, 503) } })
 
@@ -181,7 +190,7 @@ describe('event discovery and filters', () => {
     fireEvent.click(screen.getByRole('button', { name: /Search/ }))
     await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).includes('name=Jazz'))).toBe(true))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' }).at(-1))
 
     await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => input === '/api/events')).toBe(true))
     expect(screen.getByLabelText("I'm looking for").value).toBe('')
@@ -193,11 +202,28 @@ describe('event discovery and filters', () => {
     expect(screen.getByLabelText('Max price').value).toBe('')
   })
 
+  it('shows an empty search result and restores events when filters are cleared', async () => {
+    const fetchMock = renderApp({
+      overrides: {
+        'GET /api/events': ({ url }) => apiResponse(url.search ? [] : [eventRecord()]),
+      },
+    })
+    await waitForEvent()
+    fireEvent.change(screen.getByLabelText("I'm looking for"), { target: { value: 'No match' } })
+    fireEvent.click(screen.getByRole('button', { name: /Search/ }))
+
+    expect(await screen.findByText('No events found just yet.')).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' }).at(-1))
+
+    expect(await screen.findByRole('heading', { name: 'The Tuesday Jam' })).toBeTruthy()
+    expect(fetchMock.mock.calls.some(([input]) => input === '/api/events')).toBe(true)
+  })
+
   it('disables booking when an event is sold out', async () => {
     renderApp({ events: [eventRecord({ seats_available: 0 })] })
 
     const soldOutButton = await screen.findByRole('button', { name: /^Sold out/ })
-    expect(soldOutButton.disabled).toBe(true)
+    expect(soldOutButton).toBeDisabled()
     expect(screen.queryByLabelText('Tickets for The Tuesday Jam')).toBeNull()
   })
 })
@@ -232,6 +258,23 @@ describe('account and booking flows', () => {
     })
   })
 
+  it('shows login validation errors and does not save a rejected session', async () => {
+    const fetchMock = renderApp({
+      overrides: {
+        'POST /api/auth/login': () => apiResponse({ detail: 'Invalid username or password.' }, 401),
+      },
+    })
+    await waitForEvent()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'mira' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'wrong-password' } })
+    fireEvent.click(screen.getAllByRole('button', { name: /Sign in/ }).at(-1))
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Invalid username or password.')
+    expect(localStorage.getItem('ticket-session')).toBeNull()
+    expect(fetchMock.mock.calls.some(([input]) => input === '/api/auth/login')).toBe(true)
+  })
+
   it('registers with the account endpoint and returns to sign in', async () => {
     const fetchMock = renderApp()
     await waitForEvent()
@@ -251,6 +294,89 @@ describe('account and booking flows', () => {
     })
   })
 
+  it('clears private navigation and the saved session when signing out', async () => {
+    renderApp({ session: signedInSession })
+    await waitForEvent()
+    expect(screen.getByRole('button', { name: /My bookings/ })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    expect(screen.queryByRole('button', { name: /My bookings/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy()
+    expect(localStorage.getItem('ticket-session')).toBeNull()
+  })
+
+  it('uses the server profile to hide admin controls from a non-staff session', async () => {
+    renderApp({ session: { ...signedInSession, isStaff: true } })
+    await waitForEvent()
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Manage events' })).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Sales' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit The Tuesday Jam' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete The Tuesday Jam' })).toBeNull()
+  })
+
+  it('lets a server-verified staff user publish an event', async () => {
+    const fetchMock = renderApp({
+      session: signedInSession,
+      overrides: {
+        'GET /api/auth/me': () => apiResponse({ username: 'mira', is_staff: true }),
+        'POST /api/events': () => apiResponse({ id: 18 }, 201),
+      },
+    })
+    await waitForEvent()
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage events' }))
+    fireEvent.change(screen.getByLabelText('Event code'), { target: { value: 'THEATRE-2030' } })
+    fireEvent.change(screen.getByLabelText('Event name'), { target: { value: 'A Summer Story' } })
+    fireEvent.change(screen.getByLabelText('Venue'), { target: { value: 'Studio Theatre' } })
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'theatre' } })
+    fireEvent.change(screen.getByLabelText('Date and time'), { target: { value: '2030-06-20T18:30' } })
+    fireEvent.change(screen.getByLabelText('Ticket price'), { target: { value: '24.5' } })
+    fireEvent.change(screen.getByLabelText('Available seats'), { target: { value: '40' } })
+    fireEvent.click(screen.getByRole('button', { name: /Publish event/ }))
+
+    expect((await screen.findByRole('status')).textContent).toContain('Event published.')
+    const publish = fetchMock.mock.calls.find(([input, options]) => input === '/api/events' && options.method === 'POST')
+    const payload = JSON.parse(publish[1].body)
+    expect(payload).toMatchObject({
+      event_code: 'THEATRE-2030',
+      name: 'A Summer Story',
+      venue: 'Studio Theatre',
+      category: 'theatre',
+      ticket_price: 24.5,
+      seats_available: 40,
+    })
+    expect(new Date(payload.starts_at).toISOString()).toBe(new Date('2030-06-20T18:30').toISOString())
+  })
+
+  it('refreshes an expired access token and retries the original request once', async () => {
+    let bookingListCalls = 0
+    const fetchMock = renderApp({
+      session: signedInSession,
+      overrides: {
+        'GET /api/bookings/me': () => {
+          bookingListCalls += 1
+          return bookingListCalls === 1
+            ? apiResponse({ detail: 'Token expired.' }, 401)
+            : apiResponse([])
+        },
+        'POST /api/auth/token/refresh/': ({ payload }) => {
+          expect(payload).toEqual({ refresh: signedInSession.refresh })
+          return apiResponse({ access: 'refreshed-access-token' })
+        },
+      },
+    })
+    await waitForEvent()
+
+    await waitFor(() => expect(bookingListCalls).toBeGreaterThanOrEqual(2))
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('ticket-session')).access).toBe('refreshed-access-token'))
+    const bookingCalls = fetchMock.mock.calls.filter(([input]) => input === '/api/bookings/me')
+    expect(bookingCalls[0][1].headers.Authorization).toBe(`Bearer ${signedInSession.access}`)
+    expect(bookingCalls[1][1].headers.Authorization).toBe('Bearer refreshed-access-token')
+    expect(fetchMock.mock.calls.filter(([input]) => input === '/api/auth/token/refresh/')).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem('ticket-session')).access).toBe('refreshed-access-token')
+  })
+
   it('books a free event without opening Razorpay', async () => {
     const fetchMock = renderApp({
       events: [eventRecord({ ticket_price: '0.00' })],
@@ -265,6 +391,42 @@ describe('account and booking flows', () => {
     expect(await screen.findByRole('heading', { name: 'Ticket booked.' })).toBeTruthy()
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/payments/'))).toBe(false)
     expect(window.Razorpay).toBeUndefined()
+  })
+
+  it.each([
+    ['zero tickets', '0'],
+    ['more tickets than seats', '5'],
+    ['fractional tickets', '1.5'],
+    ['an empty quantity', ''],
+  ])('rejects %s before creating a booking', async (_description, quantity) => {
+    const fetchMock = renderApp({ session: signedInSession })
+    await waitForEvent()
+    const quantityInput = screen.getByLabelText('Tickets for The Tuesday Jam')
+    fireEvent.change(quantityInput, { target: { value: quantity } })
+    fireEvent.click(screen.getByRole('button', { name: /Book/ }))
+
+    expect((await screen.findByRole('status')).textContent).toContain('Choose a whole number of tickets between 1 and 4.')
+    expect(fetchMock.mock.calls.some(([input, options]) => input === '/api/events/7/book' && options.method === 'POST')).toBe(false)
+  })
+
+  it('submits the selected maximum quantity when it is within available seats', async () => {
+    const fetchMock = renderApp({
+      events: [eventRecord({ seats_available: 2, ticket_price: '0.00' })],
+      session: signedInSession,
+      overrides: {
+        'POST /api/events/7/book': () => apiResponse({ id: 52, tickets: 2 }, 201),
+      },
+    })
+    await waitForEvent()
+    const quantityInput = screen.getByLabelText('Tickets for The Tuesday Jam')
+    expect(quantityInput.min).toBe('1')
+    expect(quantityInput.max).toBe('2')
+    fireEvent.change(quantityInput, { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: /Book/ }))
+
+    expect(await screen.findByRole('heading', { name: 'Ticket booked.' })).toBeTruthy()
+    const bookingRequest = fetchMock.mock.calls.find(([input, options]) => input === '/api/events/7/book' && options.method === 'POST')
+    expect(JSON.parse(bookingRequest[1].body)).toEqual({ tickets: 2 })
   })
 
   it('confirms a paid booking only after the API verifies the checkout response', async () => {
@@ -348,6 +510,30 @@ describe('account and booking flows', () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => input === '/api/payments/cancel')).toBe(true))
     expect(result).toBeTruthy()
     expect(screen.getByRole('dialog').textContent).toContain('Payment was cancelled.')
+    expect(screen.queryByRole('heading', { name: 'Ticket booked.' })).toBeNull()
+  })
+
+  it('releases a checkout reservation after Razorpay reports a failed payment', async () => {
+    const fetchMock = renderApp({
+      session: signedInSession,
+      overrides: {
+        'POST /api/events/7/book': () => apiResponse(paidOrder(), 201),
+        'POST /api/payments/cancel': ({ payload }) => {
+          expect(payload).toEqual({ razorpay_order_id: 'order_test_123' })
+          return apiResponse({ released: true })
+        },
+      },
+    })
+    const checkouts = installCheckoutMock()
+    await waitForEvent()
+    fireEvent.click(screen.getByRole('button', { name: /Book/ }))
+    await waitFor(() => expect(checkouts).toHaveLength(1))
+    act(() => checkouts[0].callbacks['payment.failed']({ error: { description: 'Card was declined.' } }))
+
+    expect(await screen.findByRole('heading', { name: 'We couldn’t book that.' })).toBeTruthy()
+    expect(screen.getByRole('dialog').textContent).toContain('Card was declined.')
+    expect(fetchMock.mock.calls.some(([input]) => input === '/api/payments/cancel')).toBe(true)
+    expect(fetchMock.mock.calls.some(([input]) => input === '/api/payments/verify')).toBe(false)
     expect(screen.queryByRole('heading', { name: 'Ticket booked.' })).toBeNull()
   })
 

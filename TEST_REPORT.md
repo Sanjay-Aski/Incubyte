@@ -3,7 +3,7 @@
 **Project:** Event Ticket Booking System  
 **Run date:** 2026-12-14
 
-**Overall result:** **PASS**; 33 backend tests passed and 6 row-lock concurrency tests were skipped on SQLite. All 15 frontend component tests passed; lint and production build passed.
+**Overall result:** **PASS**; 33 backend tests passed and 6 row-lock concurrency tests were skipped on SQLite. All 28 frontend component tests passed; lint and production build passed.
 
 ## 1. Results summary
 
@@ -11,7 +11,7 @@
 |---|---|---|
 | Django backend test suite | **PASS** | 39 tests; 33 passed, 6 skipped, 0 failures, 0 errors; completed in 82.142 seconds. |
 | Django system check | **PASS** | 0 issues identified during the test run. |
-| Frontend component tests | **PASS** | 15 Vitest and React Testing Library tests passed in jsdom. |
+| Frontend component tests | **PASS** | 28 Vitest and React Testing Library tests passed in jsdom. |
 | Frontend lint | **PASS** | ESLint completed without errors. |
 | Frontend production build | **PASS** | Vite 8.4.2 built the production bundle successfully; 17 modules transformed. |
 
@@ -92,7 +92,7 @@ Cases marked **PASS** ran successfully. The parallel-request cases are marked **
 
 | Command | Result | Details |
 |---|---|---|
-| `npm.cmd run test` | **PASS** | 15 tests passed in `src/App.test.jsx`; the suite exercises event discovery, filters, authentication, free and paid booking, checkout recovery/cancellation, and booking cancellation. |
+| `npm.cmd run test` | **PASS** | 28 tests passed in `src/App.test.jsx`; the suite exercises event discovery, filters, authentication and staff permissions, token refresh, ticket quantities, free and paid booking, checkout recovery/cancellation, and booking cancellation. |
 | `npm.cmd run lint` | **PASS** | ESLint completed with no reported errors. |
 | `npm.cmd run build` | **PASS** | Vite 8.4.2 transformed 17 modules and emitted the production assets. |
 
@@ -101,24 +101,30 @@ Cases marked **PASS** ran successfully. The parallel-request cases are marked **
 | Test | Result |
 |---|---|
 | Loads event details and API status; handles API errors and empty results. | **PASS** |
+| Renders multiple events and updates the result count; clearing an empty search restores the event list. | **PASS** |
 | Combines name, venue, category, date, and price filters; clears all filters. | **PASS** |
 | Disables booking for sold-out events and prompts guests to sign in. | **PASS** |
-| Submits registration and login and persists the verified login session. | **PASS** |
+| Submits registration and login; rejected login shows its error without saving a session; signing out clears private navigation and session data. | **PASS** |
+| Uses the server profile for staff permissions and allows verified staff to publish an event. | **PASS** |
+| Refreshes an expired access token and retries the original API request with the refreshed token. | **PASS** |
 | Books free events without loading Razorpay. | **PASS** |
+| Rejects zero, blank, fractional, and over-capacity ticket quantities before sending a booking; submits a valid maximum quantity. | **PASS** |
 | Waits for backend payment verification before showing a paid booking as confirmed. | **PASS** |
 | Offers payment verification retry after a temporary backend failure. | **PASS** |
-| Releases checkout reservations after the customer dismisses Razorpay. | **PASS** |
+| Releases checkout reservations after the customer dismisses Razorpay or a payment fails. | **PASS** |
 | Shows a booking validation failure without claiming the ticket was booked. | **PASS** |
 | Shows cancellation only for future bookings and refreshes the booking list after cancellation. | **PASS** |
 
-The 15 frontend cases cover event rendering, API and empty states, combined name/venue/category/date/price filters, clearing filters, sold-out events, sign-in and registration, guest booking protection, free booking, payment verification before success, verification retry, checkout dismissal, booking errors, and cancellation rules. Build output reported `dist/index.html` at 0.46 kB (0.30 kB gzipped), CSS at 25.28 kB (6.80 kB gzipped), and JavaScript at 249.00 kB (76.12 kB gzipped). Tests run in jsdom; a full browser end-to-end suite was not run.
+The 28 frontend test cases include parameterized checks for invalid ticket quantities. They cover event rendering, API and empty states, combined name/venue/category/date/price filters, clearing filters, sold-out events, sign-in and registration, staff permissions and event publishing, token refresh, guest booking protection, free booking, payment verification before success, verification retry, checkout dismissal and failure, booking errors, and cancellation rules. The tests caught two frontend edge cases: invalid ticket quantities could reach the booking API, and a profile response could overwrite a refreshed token. The UI now validates ticket counts before sending a request and preserves the latest session tokens when updating the verified profile. The latest build emitted `dist/index.html` at 0.46 kB (0.29 kB gzipped), CSS at 25.28 kB (6.80 kB gzipped), and JavaScript at 249.17 kB (76.17 kB gzipped). Tests run in jsdom; a full browser end-to-end suite was not run.
+
+The `Frontend Tests` GitHub Actions workflow runs `npm ci`, tests, lint, and build on every push and pull request. The Pages deployment workflow keeps its separate deployment trigger for `main`.
 
 ## 4. Test environment and exact commands
 
 - Backend runtime: Python 3.13.9 and Django 6.1.4 from the repository's `myenv` virtual environment.
 - Backend database: SQLite in-memory test database (`DB_ENGINE=sqlite`, `SQLITE_PATH=:memory:`).
 - The six concurrent transaction tests are guarded by Django's `has_select_for_update` database feature check and are skipped by SQLite; they are intended to execute against the configured PostgreSQL CI database.
-- Frontend runtime: Node.js 24.22.2, npm 11.21.1, Vite 8.4.2, Vitest 5.1.2, React Testing Library 16.3.3, and jsdom 31.3.0.
+- Frontend runtime: Node.js 24.22.2, npm 11.21.1, Vite 8.4.2, Vitest 5.1.2, React Testing Library 16.3.3, Jest DOM 8.0.0, and jsdom 31.3.0.
 - Frontend dependencies were installed from `kata/package-lock.json`.
 - Payment-provider HTTP calls in the payment tests are mocked; the suite did not contact a live Razorpay account.
 

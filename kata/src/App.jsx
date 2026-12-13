@@ -138,8 +138,9 @@ function App() {
     let mounted = true
     api('/api/auth/me', { token: accessToken }).then((profile) => {
       if (!mounted) return
-      const saved = JSON.parse(localStorage.getItem('ticket-session') || '{}')
-      const updated = { ...saved, access: accessToken, username: profile.username, isStaff: profile.is_staff }
+      const saved = JSON.parse(localStorage.getItem('ticket-session') || 'null')
+      if (!saved?.access) return
+      const updated = { ...saved, username: profile.username, isStaff: profile.is_staff }
       setSession(updated)
       localStorage.setItem('ticket-session', JSON.stringify(updated))
     }).catch(() => {
@@ -239,7 +240,11 @@ function App() {
   /** Create a booking and coordinate checkout, timeout, cancellation, and recovery. */
   async function book(eventItem) {
     if (!session?.access) { setActivePage('account'); setAuthError('Sign in to book tickets.'); return }
-    const tickets = Number(ticketCounts[eventItem.id] || 1)
+    const tickets = Number(ticketCounts[eventItem.id] ?? 1)
+    if (!Number.isSafeInteger(tickets) || tickets < 1 || tickets > eventItem.seats_available) {
+      setNotice(`Choose a whole number of tickets between 1 and ${eventItem.seats_available}.`)
+      return
+    }
     setBusy(true); setNotice('')
     setBookingResult(null); setRetryPayment(null)
     let order = null
@@ -431,7 +436,7 @@ function App() {
               const photo = eventPhotos[item.category] || eventPhotos.other
               return <article className="event-card" key={item.id}>
                 <div className={`event-art event-art-${index % 4}`}><img src={photo.src} alt={photo.alt} loading="lazy" /><span className="event-date-chip">{new Date(item.starts_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span></div>
-                <div className="event-card-body"><div className="event-card-top"><span className="category-label">{item.category}</span><span className={soldOut ? 'seats sold' : 'seats'}>{soldOut ? 'Sold out' : `${item.seats_available} spots left`}</span></div><h3>{item.name}</h3><p className="event-venue">↗ {item.venue}</p><p className="event-time">{dateLabel(item.starts_at)}</p><div className="event-card-bottom"><strong>{money(item.ticket_price)}<small> / ticket</small></strong><div className="booking-actions">{!soldOut && <input aria-label={`Tickets for ${item.name}`} type="number" min="1" max={item.seats_available} value={ticketCounts[item.id] ?? 1} onChange={(e) => setTicketCounts({ ...ticketCounts, [item.id]: e.target.value })} />}{session?.isStaff && <button className="icon-button" onClick={() => startEdit(item)} aria-label={`Edit ${item.name}`}>✎</button>}{session?.isStaff && <button className="icon-button" onClick={() => addSeats(item)} aria-label={`Add seats to ${item.name}`}>＋</button>}{session?.isStaff && <button className="icon-button danger" onClick={() => deleteEvent(item)} aria-label={`Delete ${item.name}`}>×</button>}<button className="button button-dark book-button" disabled={busy || soldOut} onClick={() => book(item)}>{soldOut ? 'Sold out' : 'Book'} <span>↗</span></button></div></div></div>
+                <div className="event-card-body"><div className="event-card-top"><span className="category-label">{item.category}</span><span className={soldOut ? 'seats sold' : 'seats'}>{soldOut ? 'Sold out' : `${item.seats_available} spots left`}</span></div><h3>{item.name}</h3><p className="event-venue">↗ {item.venue}</p><p className="event-time">{dateLabel(item.starts_at)}</p><div className="event-card-bottom"><strong>{money(item.ticket_price)}<small> / ticket</small></strong><div className="booking-actions">{!soldOut && <input aria-label={`Tickets for ${item.name}`} type="number" min="1" max={item.seats_available} step="1" value={ticketCounts[item.id] ?? 1} onChange={(e) => setTicketCounts({ ...ticketCounts, [item.id]: e.target.value })} />}{session?.isStaff && <button className="icon-button" onClick={() => startEdit(item)} aria-label={`Edit ${item.name}`}>✎</button>}{session?.isStaff && <button className="icon-button" onClick={() => addSeats(item)} aria-label={`Add seats to ${item.name}`}>＋</button>}{session?.isStaff && <button className="icon-button danger" onClick={() => deleteEvent(item)} aria-label={`Delete ${item.name}`}>×</button>}<button className="button button-dark book-button" disabled={busy || soldOut} onClick={() => book(item)}>{soldOut ? 'Sold out' : 'Book'} <span>↗</span></button></div></div></div>
               </article>
             })}</div> : <div className="empty-state"><span className="empty-icon">✳</span><h3>No events found just yet.</h3><p>Try another search, or clear a filter to see what's coming up.</p><button className="button button-outline" onClick={clearFilters}>Clear filters</button></div>}
           </section>

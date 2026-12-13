@@ -154,7 +154,7 @@ npm run lint
 npm run build
 ```
 
-The frontend suite has 15 Vitest and React Testing Library tests for event loading, combined filters, authentication, booking and payment confirmation, checkout cancellation, and booking cancellation. These run in jsdom; they do not replace a full browser end-to-end test. See [TEST_REPORT.md](TEST_REPORT.md) for the latest run results and per-case details.
+The frontend suite has 28 Vitest, React Testing Library, and Jest DOM tests for event loading, combined filters, authentication and staff permissions, token refresh, ticket quantity validation, booking and payment confirmation, checkout cancellation, and booking cancellation. These run in jsdom; they do not replace a full browser end-to-end test. GitHub Actions runs tests, lint, and build on every push and pull request. See [TEST_REPORT.md](TEST_REPORT.md) for the latest run results and per-case details.
 
 ## Screenshots
 
@@ -187,7 +187,7 @@ I'm proud of the event filtering implementation in [` Search/Filters `](https://
 
 I'm also proud of the booking and payment integration, which aims to provide a smooth ticket reservation experience. It connects the ticket selection and booking process with payment handling, making the application closer to a real-world event booking platform.
 
-The backend tests cover search validation, booking rules, payment failure paths, and inventory races. This hardening pass adds 15 frontend tests for filters, account forms, and booking/payment states. Next, I would move query validation into a dedicated serializer and review database indexes and pagination if the event catalogue grows.
+The backend tests cover search validation, booking rules, payment failure paths, and inventory races. The initial frontend hardening added 15 tests; the current suite has 28 tests for filters, account forms and permissions, token refresh, ticket quantities, and booking/payment states. Next, I would move query validation into a dedicated serializer and review database indexes and pagination if the event catalogue grows.
 
 I used AI assistance on parts of the project, but I chose the requirements and behavior, reviewed the implementation, and remain responsible for the final code.
 
@@ -201,7 +201,7 @@ AI tools were used throughout the development of this Event Ticket Booking Syste
 
 AI was used as a development assistant, while the generated code and suggestions were reviewed, integrated, and validated as part of the development process.
 
-For this improvement pass, I used Codex to turn the evaluation feedback into frontend tests, add those tests to the CI workflow, review payment race scenarios, and correct the test documentation. The frontend suite now has 15 passing tests. The local SQLite backend run passed 33 tests and skipped six database-locking tests; the report records that limit and the PostgreSQL CI configuration. Payment-provider requests in the backend tests are mocked.
+For this improvement pass, I used Codex to turn the evaluation feedback into frontend tests, add those tests to the CI workflow, review payment race scenarios, and correct the test documentation. The frontend suite now has 28 passing tests. The local SQLite backend run passed 33 tests and skipped six database-locking tests; the report records that limit and the PostgreSQL CI configuration. Payment-provider requests in the backend tests are mocked.
 
 ### 1. Areas Where AI Was Used
 
