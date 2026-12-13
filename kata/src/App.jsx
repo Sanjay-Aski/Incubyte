@@ -5,6 +5,13 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
 const emptyFilters = { name: '', venue: '', category: '', date_from: '', date_to: '', price_min: '', price_max: '' }
 const emptyEvent = { event_code: '', name: '', venue: '', category: 'concert', starts_at: '', ticket_price: '', seats_available: '' }
 const RAZORPAY_CHECKOUT_URL = 'https://checkout.razorpay.com/v1/checkout.js'
+const eventPhotos = {
+  concert: { src: 'https://images.unsplash.com/photo-1722332998970-f2335db8ab6d?auto=format&fit=crop&w=1000&q=82', alt: 'Crowd watching a live concert' },
+  conference: { src: 'https://images.unsplash.com/photo-1747933891351-4c98829866b9?auto=format&fit=crop&w=1000&q=82', alt: 'Microphone ready on a stage' },
+  sports: { src: 'https://images.unsplash.com/photo-1547830100-3ea1f698053c?auto=format&fit=crop&w=1000&q=82', alt: 'Basketball hoop at a sports game' },
+  theatre: { src: 'https://images.unsplash.com/photo-1713514116766-d9be318edaf8?auto=format&fit=crop&w=1000&q=82', alt: 'Red theater curtains and seats' },
+  other: { src: 'https://images.unsplash.com/photo-1633112046092-a161d99563d1?auto=format&fit=crop&w=1000&q=82', alt: 'Artist shaping clay on a pottery wheel' },
+}
 
 /** Load Razorpay's checkout library once and reuse an existing script if present. */
 function loadRazorpayCheckout() {
@@ -73,6 +80,10 @@ function dateLabel(value) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 }
 
+function monthLabel(value) {
+  return new Intl.DateTimeFormat(undefined, { month: 'short' }).format(new Date(`${value}-02T12:00:00`))
+}
+
 function App() {
   // Keep the session in local storage so reloads retain authentication state.
   const [session, setSession] = useState(() => {
@@ -83,6 +94,9 @@ function App() {
   const [authForm, setAuthForm] = useState({ username: '', email: '', password: '' })
   const [events, setEvents] = useState([])
   const [bookings, setBookings] = useState([])
+  const [salesAnalytics, setSalesAnalytics] = useState(null)
+  const [analyticsLoading, setAnalyticsLoading] = useState(false)
+  const [analyticsError, setAnalyticsError] = useState('')
   const [filters, setFilters] = useState(emptyFilters)
   const [authError, setAuthError] = useState('')
   const [notice, setNotice] = useState('')
@@ -146,6 +160,17 @@ function App() {
   }, [accessToken])
 
   const confirmedCount = useMemo(() => bookings.filter((booking) => booking.status === 'confirmed').length, [bookings])
+  const loadSalesAnalytics = useCallback(async () => {
+    if (!session?.access) return
+    setAnalyticsLoading(true); setAnalyticsError('')
+    try { setSalesAnalytics(await api('/api/analytics/sales', { token: session.access })) }
+    catch (error) { setAnalyticsError(error.message) }
+    finally { setAnalyticsLoading(false) }
+  }, [session?.access])
+
+  useEffect(() => {
+    if (activePage === 'analytics' && session?.isStaff) void loadSalesAnalytics()
+  }, [activePage, session?.isStaff, loadSalesAnalytics])
 
   /** Register an account or sign in, then persist the server-confirmed profile. */
   async function submitAuth(event) {
@@ -374,6 +399,7 @@ function App() {
           <button className={activePage === 'events' ? 'nav-link active' : 'nav-link'} onClick={() => setActivePage('events')}>Explore events</button>
           {session && <button className={activePage === 'bookings' ? 'nav-link active' : 'nav-link'} onClick={() => setActivePage('bookings')}>My bookings <span className="nav-count">{confirmedCount}</span></button>}
           {session?.isStaff && <button className={activePage === 'admin' ? 'nav-link active' : 'nav-link'} onClick={() => { setEditingId(null); setEventForm(emptyEvent); setActivePage('admin') }}>Manage events</button>}
+          {session?.isStaff && <button className={activePage === 'analytics' ? 'nav-link active' : 'nav-link'} onClick={() => setActivePage('analytics')}>Sales</button>}
         </nav>
         <div className="account-actions">
           <span className={`api-indicator ${backendOnline ? 'online' : ''}`}><i />{backendOnline ? 'API connected' : 'API offline'}</span>
@@ -402,8 +428,9 @@ function App() {
             {notice && <div className="notice" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss">×</button></div>}
             {loading ? <div className="empty-state">Loading the good stuff…</div> : events.length ? <div className="event-grid">{events.map((item, index) => {
               const soldOut = item.seats_available === 0
+              const photo = eventPhotos[item.category] || eventPhotos.other
               return <article className="event-card" key={item.id}>
-                <div className={`event-art event-art-${index % 4}`}><span className="event-date-chip">{new Date(item.starts_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span><span className="event-symbol">{['✳', '◒', '✦', '◉'][index % 4]}</span><span className="event-art-caption">{item.category}</span></div>
+                <div className={`event-art event-art-${index % 4}`}><img src={photo.src} alt={photo.alt} loading="lazy" /><span className="event-date-chip">{new Date(item.starts_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span></div>
                 <div className="event-card-body"><div className="event-card-top"><span className="category-label">{item.category}</span><span className={soldOut ? 'seats sold' : 'seats'}>{soldOut ? 'Sold out' : `${item.seats_available} spots left`}</span></div><h3>{item.name}</h3><p className="event-venue">↗ {item.venue}</p><p className="event-time">{dateLabel(item.starts_at)}</p><div className="event-card-bottom"><strong>{money(item.ticket_price)}<small> / ticket</small></strong><div className="booking-actions">{!soldOut && <input aria-label={`Tickets for ${item.name}`} type="number" min="1" max={item.seats_available} value={ticketCounts[item.id] ?? 1} onChange={(e) => setTicketCounts({ ...ticketCounts, [item.id]: e.target.value })} />}{session?.isStaff && <button className="icon-button" onClick={() => startEdit(item)} aria-label={`Edit ${item.name}`}>✎</button>}{session?.isStaff && <button className="icon-button" onClick={() => addSeats(item)} aria-label={`Add seats to ${item.name}`}>＋</button>}{session?.isStaff && <button className="icon-button danger" onClick={() => deleteEvent(item)} aria-label={`Delete ${item.name}`}>×</button>}<button className="button button-dark book-button" disabled={busy || soldOut} onClick={() => book(item)}>{soldOut ? 'Sold out' : 'Book'} <span>↗</span></button></div></div></div>
               </article>
             })}</div> : <div className="empty-state"><span className="empty-icon">✳</span><h3>No events found just yet.</h3><p>Try another search, or clear a filter to see what's coming up.</p><button className="button button-outline" onClick={clearFilters}>Clear filters</button></div>}
@@ -415,6 +442,23 @@ function App() {
         {activePage === 'bookings' && <section className="content-page"><div className="section-heading"><div><span className="eyebrow">YOUR PLANS</span><h2>My <em>bookings.</em></h2></div><span className="results-label">{bookings.length} total</span></div>{notice && <div className="notice" role="status"><span>{notice}</span><button onClick={() => setNotice('')}>×</button></div>}{bookings.length ? <div className="booking-list">{bookings.map((booking) => { const cancellable = booking.status === 'confirmed' && new Date(booking.event_starts_at) > new Date(); return <article className="booking-row" key={booking.id}><div className="booking-date">{new Date(booking.event_starts_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</div><div className="booking-info"><span className="category-label">{booking.status}</span><h3>{booking.event_name}</h3><p>{booking.venue} · {booking.tickets} ticket{booking.tickets === 1 ? '' : 's'} · {dateLabel(booking.event_starts_at)}</p></div><strong>{money(booking.total_price)}</strong>{cancellable && <button disabled={busy} className="button button-outline" onClick={() => cancelBooking(booking)}>Cancel booking</button>}</article>})}</div> : <div className="empty-state"><span className="empty-icon">✳</span><h3>Your calendar has room.</h3><p>Book an event and it’ll show up here.</p><button className="button button-dark" onClick={() => setActivePage('events')}>Explore events <span>↗</span></button></div>}</section>}
 
         {activePage === 'admin' && session?.isStaff && <section className="content-page admin-page"><div className="section-heading"><div><span className="eyebrow">HOST TOOLS</span><h2>{editingId ? 'Edit this' : 'Create a'} <em>moment.</em></h2></div></div>{notice && <div className="notice" role="status"><span>{notice}</span><button onClick={() => setNotice('')}>×</button></div>}<form className="event-form" onSubmit={saveEvent}><label>Event code<input required value={eventForm.event_code} onChange={(e) => setEventForm({ ...eventForm, event_code: e.target.value })} /></label><label>Event name<input required value={eventForm.name} onChange={(e) => setEventForm({ ...eventForm, name: e.target.value })} /></label><label>Venue<input required value={eventForm.venue} onChange={(e) => setEventForm({ ...eventForm, venue: e.target.value })} /></label><label>Category<select value={eventForm.category} onChange={(e) => setEventForm({ ...eventForm, category: e.target.value })}><option value="concert">Concert</option><option value="conference">Conference</option><option value="sports">Sports</option><option value="theatre">Theatre</option><option value="other">Other</option></select></label><label>Date and time<input required type="datetime-local" value={eventForm.starts_at} onChange={(e) => setEventForm({ ...eventForm, starts_at: e.target.value })} /></label><label>Ticket price<input required min="0" step="0.01" type="number" value={eventForm.ticket_price} onChange={(e) => setEventForm({ ...eventForm, ticket_price: e.target.value })} /></label><label>Available seats<input required min="0" step="1" type="number" value={eventForm.seats_available} onChange={(e) => setEventForm({ ...eventForm, seats_available: e.target.value })} /></label><div className="form-actions"><button disabled={busy} className="button button-dark">{editingId ? 'Save changes' : 'Publish event'} <span>↗</span></button>{editingId && <button type="button" className="button button-outline" onClick={() => { setEditingId(null); setEventForm(emptyEvent) }}>Stop editing</button>}</div></form></section>}
+        {activePage === 'analytics' && session?.isStaff && <section className="content-page analytics-page">
+          <div className="section-heading analytics-heading"><div><span className="eyebrow">GATHER FOR HOSTS</span><h2>Sales <em>overview</em></h2><p>Confirmed ticket sales and event performance at a glance.</p></div><button className="button button-outline" onClick={loadSalesAnalytics} disabled={analyticsLoading}>{analyticsLoading ? 'Refreshing...' : 'Refresh data'}</button></div>
+          {analyticsError && <div className="form-error" role="alert">{analyticsError}</div>}
+          {analyticsLoading && !salesAnalytics ? <div className="empty-state">Loading sales overview...</div> : salesAnalytics && <>
+            <div className="analytics-metrics">
+              <article className="metric-card featured-metric"><span>Gross revenue</span><strong>{money(salesAnalytics.summary.gross_revenue)}</strong><small>Confirmed bookings only</small></article>
+              <article className="metric-card"><span>Tickets sold</span><strong>{salesAnalytics.summary.tickets_sold.toLocaleString()}</strong><small>Across all events</small></article>
+              <article className="metric-card"><span>Confirmed orders</span><strong>{salesAnalytics.summary.confirmed_bookings.toLocaleString()}</strong><small>{money(salesAnalytics.summary.average_order_value)} average order</small></article>
+              <article className="metric-card"><span>Upcoming events</span><strong>{salesAnalytics.summary.upcoming_events.toLocaleString()}</strong><small>{salesAnalytics.summary.cancelled_bookings.toLocaleString()} cancelled bookings</small></article>
+            </div>
+            <div className="analytics-grid">
+              <section className="analytics-panel sales-trend-panel"><div className="panel-heading"><div><span className="eyebrow">LAST SIX MONTHS</span><h3>Revenue trend</h3></div><span className="trend-legend"><i /> Revenue</span></div><div className="sales-chart" role="img" aria-label="Monthly confirmed revenue over the last six months">{salesAnalytics.monthly_sales.map((month) => { const highest = Math.max(1, ...salesAnalytics.monthly_sales.map((item) => Number(item.revenue))); return <div className="chart-column" key={month.month}><span className="chart-value">{Number(month.revenue) ? money(month.revenue) : '-'}</span><div className="chart-track"><div className="chart-bar" style={{ height: `${Number(month.revenue) ? Math.max(5, Number(month.revenue) / highest * 100) : 2}%` }} /></div><span className="chart-month">{monthLabel(month.month)}</span></div> })}</div></section>
+              <section className="analytics-panel insight-panel"><span className="eyebrow">EVENT INSIGHT</span><h3>Keep the good times going.</h3><p>Track which events bring in the most confirmed ticket revenue, then plan what to host next.</p><div className="insight-stat"><span>Confirmed revenue</span><strong>{money(salesAnalytics.summary.gross_revenue)}</strong></div><div className="insight-stat"><span>Tickets booked</span><strong>{salesAnalytics.summary.tickets_sold.toLocaleString()}</strong></div></section>
+            </div>
+            <section className="analytics-panel performance-panel"><div className="panel-heading"><div><span className="eyebrow">EVENT PERFORMANCE</span><h3>Sales by event</h3></div><span className="results-label">{salesAnalytics.events.length} events</span></div>{salesAnalytics.events.length ? <div className="table-scroll"><table className="performance-table"><thead><tr><th>Event</th><th>Tickets</th><th>Orders</th><th>Revenue</th><th>Seats left</th><th>Status</th></tr></thead><tbody>{salesAnalytics.events.map((event) => <tr key={event.id}><td><strong>{event.name}</strong><span>{event.category} · {dateLabel(event.starts_at)}</span></td><td>{event.tickets_sold.toLocaleString()}</td><td>{event.confirmed_bookings.toLocaleString()}</td><td className="revenue-cell">{money(event.revenue)}</td><td>{event.seats_available.toLocaleString()}</td><td><span className={new Date(event.starts_at) > new Date() ? 'event-status upcoming' : 'event-status completed'}>{new Date(event.starts_at) > new Date() ? 'Upcoming' : 'Completed'}</span></td></tr>)}</tbody></table></div> : <div className="empty-state">Publish an event to see its sales here.</div>}</section>
+          </>}
+        </section>}
       </main>
       {bookingResult && <div className="booking-result-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setBookingResult(null) }}>
         <section className={`booking-result-card ${bookingResult.status}`} role="dialog" aria-modal="true" aria-labelledby="booking-result-title">

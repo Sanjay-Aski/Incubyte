@@ -5,13 +5,15 @@ import hashlib
 import hmac
 import json
 import uuid
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Count, Q, Sum
+from django.db.models.functions import TruncMonth
 from django.utils import timezone
 from rest_framework import generics, permissions, status
 from rest_framework.exceptions import APIException, NotFound, ValidationError
@@ -126,6 +128,75 @@ class MyBookingsView(generics.ListAPIView):
     def get_queryset(self):
         """Fetch the current user's bookings with event details in one query."""
         return Booking.objects.filter(user=self.request.user).select_related("event")
+
+
+class SalesAnalyticsView(APIView):
+    """Provide staff with confirmed sales totals and per-event performance."""
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        """Aggregate booking records for dashboard cards, trend bars, and event rows."""
+        confirmed = Booking.objects.filter(status=Booking.Status.CONFIRMED)
+        totals = confirmed.aggregate(
+            bookings=Count("id"),
+            tickets=Sum("tickets"),
+            revenue=Sum("total_price"),
+        )
+        revenue = totals["revenue"] or Decimal("0.00")
+        booking_count = totals["bookings"] or 0
+
+        current_month = timezone.localdate().replace(day=1)
+        month_labels = []
+        for offset in reversed(range(6)):
+            month_number = current_month.year * 12 + current_month.month - 1 - offset
+            year, month_index = divmod(month_number, 12)
+            month = date(year, month_index + 1, 1)
+            month_labels.append({"month": month.strftime("%Y-%m"), "revenue": Decimal("0.00"), "tickets": 0})
+
+        first_month = date.fromisoformat(month_labels[0]["month"] + "-01")
+        sales_start = timezone.make_aware(datetime.combine(first_month, datetime.min.time()))
+        sales_by_month = confirmed.filter(booked_at__gte=sales_start).annotate(
+            month=TruncMonth("booked_at")
+        ).values("month").annotate(
+            revenue=Sum("total_price"), tickets=Sum("tickets")
+        )
+        monthly_by_key = {item["month"].strftime("%Y-%m"): item for item in sales_by_month}
+        monthly_sales = []
+        for month in month_labels:
+            item = monthly_by_key.get(month["month"], {})
+            monthly_sales.append({
+                "month": month["month"],
+                "revenue": str(item.get("revenue") or Decimal("0.00")),
+                "tickets": item.get("tickets") or 0,
+            })
+
+        events = Event.objects.annotate(
+            bookings_count=Count("bookings", filter=Q(bookings__status=Booking.Status.CONFIRMED)),
+            tickets_sold=Sum("bookings__tickets", filter=Q(bookings__status=Booking.Status.CONFIRMED)),
+            revenue=Sum("bookings__total_price", filter=Q(bookings__status=Booking.Status.CONFIRMED)),
+        ).order_by("-revenue", "starts_at", "id")
+
+        return Response({
+            "summary": {
+                "confirmed_bookings": booking_count,
+                "cancelled_bookings": Booking.objects.filter(status=Booking.Status.CANCELLED).count(),
+                "tickets_sold": totals["tickets"] or 0,
+                "gross_revenue": str(revenue),
+                "average_order_value": str((revenue / booking_count).quantize(Decimal("0.01"))) if booking_count else "0.00",
+                "upcoming_events": Event.objects.filter(starts_at__gt=timezone.now()).count(),
+            },
+            "monthly_sales": monthly_sales,
+            "events": [{
+                "id": event.id,
+                "name": event.name,
+                "category": event.category,
+                "starts_at": event.starts_at,
+                "seats_available": event.seats_available,
+                "confirmed_bookings": event.bookings_count,
+                "tickets_sold": event.tickets_sold or 0,
+                "revenue": str(event.revenue or Decimal("0.00")),
+            } for event in events],
+        })
 
 
 class CreateBookingView(APIView):

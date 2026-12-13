@@ -61,6 +61,31 @@ Event filters include `name`, `venue`, `category`, `date_from`, `date_to`, `pric
 
 On the Explore Events page, an attendee can search upcoming events by name or venue and combine those text filters with category, date range, and price range. The React interface keeps all filters accessible on desktop and mobile, sends them to the API, and offers a clear-filters action. The Django endpoint validates supported filter names, rejects duplicates, overly long values, invalid categories, malformed dates, invalid prices, and reversed ranges, then combines valid filters. Matching is case-insensitive for text; date and price boundaries are inclusive, and past events never appear. Results show event details, remaining seats, date, and price, while an empty result prompts the attendee to adjust or clear filters. After signing in, the attendee chooses a whole-number ticket quantity. Sold-out events cannot be booked. For paid tickets, the server calculates the INR amount, creates a Razorpay order, and reserves seats. Checkout opens with that order. The backend verifies the signature and confirms the captured amount, currency, and order before creating the booking. A rejected or interrupted payment shows a failure message, with a retry path for uncertain confirmation. Successful bookings appear in My Bookings, where eligible reservations can be cancelled before the event begins, with seats restored exactly once.
 
+
+## Architecture diagram and workflow
+
+```mermaid
+flowchart LR
+    people["Attendees and staff"] --> browser["React + Vite web app<br/>kata"]
+    browser -->|"REST requests / JSON"| api["Django REST Framework API<br/>users · events · bookings"]
+    browser <-->|"JWT sign-in and refresh"| auth["SimpleJWT"]
+    api -->|"Django ORM"| database[("PostgreSQL or SQLite")]
+    api -->|"Create order and verify payment"| razorpay["Razorpay Checkout"]
+    razorpay -->|"Checkout callback"| browser
+    staff["Staff dashboard"] -->|"Manage events and view sales"| browser
+    actions["GitHub Actions"] -.->|"Build and publish"| browser
+    actions -.->|"Build and publish"| api
+```
+
+### Workflow
+
+1. Visitors browse upcoming events. The React app sends search, venue, category, date, and price filters to the public Django events API.
+2. Attendees register or sign in. The API returns JWTs, and the frontend uses the access token for protected booking and account requests.
+3. When an attendee books, the backend validates the event time, ticket quantity, and available seats, then reserves those seats. Free bookings are confirmed immediately. Paid bookings receive a Razorpay order and open hosted checkout.
+4. Razorpay returns the checkout result to the frontend. The backend checks the payment signature, order, amount, currency, and captured status before creating the confirmed booking. Failed or abandoned attempts release their seat holds when it is safe to do so.
+5. Attendees can view their bookings and cancel eligible future bookings. The backend marks the booking cancelled and returns its seats to the event inventory.
+6. Staff can create, edit, and delete events, add seats, and open Sales analytics. The staff-only analytics API aggregates confirmed bookings into revenue, ticket totals, a six-month revenue trend, and per-event performance.
+
 ## Run locally
 
 ### Requirements
@@ -133,6 +158,9 @@ The frontend workflow runs `npm ci`, `npm run lint`, and `npm run build`. The fr
 
 ### . Event Creation Admin only
 ![alt text](/images/image-5.png)
+
+### . Sales Report 
+![alt text](/images/image-11.png)
 
 ### . All Event with Search and Filters
 ![alt text](/images/image-2.png)
