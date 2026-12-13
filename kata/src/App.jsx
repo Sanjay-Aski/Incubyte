@@ -161,15 +161,15 @@ function App() {
 
   const confirmedCount = useMemo(() => bookings.filter((booking) => booking.status === 'confirmed').length, [bookings])
   const loadSalesAnalytics = useCallback(async () => {
-    if (!session?.access) return
+    if (!accessToken) return
     setAnalyticsLoading(true); setAnalyticsError('')
-    try { setSalesAnalytics(await api('/api/analytics/sales', { token: session.access })) }
+    try { setSalesAnalytics(await api('/api/analytics/sales', { token: accessToken })) }
     catch (error) { setAnalyticsError(error.message) }
     finally { setAnalyticsLoading(false) }
-  }, [session?.access])
+  }, [accessToken])
 
   useEffect(() => {
-    if (activePage === 'analytics' && session?.isStaff) void loadSalesAnalytics()
+    if (activePage === 'analytics' && session?.isStaff) void Promise.resolve().then(loadSalesAnalytics)
   }, [activePage, session?.isStaff, loadSalesAnalytics])
 
   /** Register an account or sign in, then persist the server-confirmed profile. */
