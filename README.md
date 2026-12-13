@@ -135,15 +135,26 @@ For additional Docker, GitHub Pages, and GHCR instructions, see [DEPLOYMENT.md](
 
 ## Tests
 
-Run the Django backend suite from the `Backend` directory:
+Run the Django backend suite from the `Backend` directory with SQLite:
 
 ```powershell
+$env:DB_ENGINE = 'sqlite'
+$env:SQLITE_PATH = ':memory:'
 python manage.py test
 ```
 
-**Recorded backend test report:** 27 tests passed (`Ran 27 tests ... OK`). Coverage includes authentication, event access and filtering, booking rules, payment order creation and verification, inventory reservations, cancellation, and payment failure cases. The backend GitHub Actions workflow also runs Django checks, verifies migration state, and runs this test suite against PostgreSQL.
+The backend suite currently contains 39 tests. The local SQLite run passes 33 and skips six concurrency tests because SQLite does not support row-level `SELECT FOR UPDATE`; the backend CI workflow runs the suite against PostgreSQL 16.
 
-The frontend workflow runs `npm ci`, `npm run lint`, and `npm run build`. The frontend currently has no browser-test suite.
+Run the React component tests, lint, and production build from `kata`:
+
+```powershell
+npm ci
+npm run test
+npm run lint
+npm run build
+```
+
+The frontend suite has 15 Vitest and React Testing Library tests for event loading, combined filters, authentication, booking and payment confirmation, checkout cancellation, and booking cancellation. These run in jsdom; they do not replace a full browser end-to-end test. See [TEST_REPORT.md](TEST_REPORT.md) for the latest run results and per-case details.
 
 ## Screenshots
 
@@ -176,19 +187,21 @@ I'm proud of the event filtering implementation in [` Search/Filters `](https://
 
 I'm also proud of the booking and payment integration, which aims to provide a smooth ticket reservation experience. It connects the ticket selection and booking process with payment handling, making the application closer to a real-world event booking platform.
 
-I would improve it by moving query validation into a dedicated serializer, adding more tests for filter combinations and boundary values, strengthening payment validation and failure handling, and reviewing database indexes and pagination if the event catalogue grows.
+The backend tests cover search validation, booking rules, payment failure paths, and inventory races. This hardening pass adds 15 frontend tests for filters, account forms, and booking/payment states. Next, I would move query validation into a dedicated serializer and review database indexes and pagination if the event catalogue grows.
 
 I used AI assistance on parts of the project, but I chose the requirements and behavior, reviewed the implementation, and remain responsible for the final code.
 
 ## Test Report
 
-It is In the Repo Itself and the Chat History In the prompt 
+See [TEST_REPORT.md](TEST_REPORT.md) for the detailed test results, exact commands, environment, and limitations. The original AI-assisted conversation history is included in [`Prompts/`](Prompts/).
 
 ## My AI Usage
 
 AI tools were used throughout the development of this Event Ticket Booking System to support implementation, debugging, testing, documentation, and deployment configuration.
 
 AI was used as a development assistant, while the generated code and suggestions were reviewed, integrated, and validated as part of the development process.
+
+For this improvement pass, I used Codex to turn the evaluation feedback into frontend tests, add those tests to the CI workflow, review payment race scenarios, and correct the test documentation. The frontend suite now has 15 passing tests. The local SQLite backend run passed 33 tests and skipped six database-locking tests; the report records that limit and the PostgreSQL CI configuration. Payment-provider requests in the backend tests are mocked.
 
 ### 1. Areas Where AI Was Used
 
@@ -224,7 +237,7 @@ During development, the backend CI pipeline encountered a failing health endpoin
 
 AI helped investigate the failure and identify that the test used SimpleTestCase even though the endpoint accessed the database.
 
-The test was updated to use TestCase, and the local backend test suite subsequently passed all 15 tests.
+The health endpoint issue was fixed by using `TestCase` because the endpoint reads from the database. The 15-test result recorded at that point was an earlier milestone; the current backend suite has 39 tests, with the latest results in [TEST_REPORT.md](TEST_REPORT.md).
 
 AI also assisted in identifying configuration warnings and improving the CI workflow.
 
@@ -237,7 +250,7 @@ The development process included:
 Reviewing generated code before integration.
 Checking frontend and backend API compatibility.
 Reviewing authentication and booking workflows.
-Running frontend linting and production builds.
+Running frontend tests, linting, and production builds.
 Running backend syntax checks and automated tests.
 Reviewing Docker and GitHub Actions configurations.
 Investigating and correcting CI failures.
@@ -251,7 +264,7 @@ The final implementation was reviewed and validated through the development and 
 The original AI conversation histories used during this assessment are included in the repository's prompts/ directory, as required by the assessment submission guidelines.
 
 ### 5. AI Tools Used
-OpenAI ChatGPT – Coding assistance, debugging, test-case generation, documentation, and deployment guidance.
+OpenAI ChatGPT and Codex – Coding assistance, debugging, test-case generation, documentation, and deployment guidance.
 
 
 ## Delivery status

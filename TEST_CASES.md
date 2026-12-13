@@ -110,7 +110,7 @@ Cases marked **Core** directly verify a stated brief requirement. Cases marked *
 | BOOK-08 | Core | Complete a booking when event price is `P` and ticket count is `N`. | Stored total is `P × N`, calculated using the price at booking time; booking timestamp and confirmed status are present. |
 | BOOK-09 | Core | Change the event's ticket price after a booking. | The existing booking's recorded total stays the same; new bookings use the then-current price. |
 | BOOK-10 | Recommended | Submit malformed JSON or an unexpected payload type to the booking endpoint. | Request fails safely; no booking or inventory change occurs. |
-| BOOK-11 | Recommended | Two users concurrently request the last available seat(s), with combined demand greater than inventory. | Successful bookings never exceed inventory; losing request(s) fail cleanly; no negative seat count or partial booking is left. |
+| BOOK-11 | Core | Two attendees concurrently request paid checkout for the last available seat. | At most one request reserves the seat and creates a pending payment attempt; the other fails cleanly, inventory never becomes negative, and no partial attempt is left. |
 | BOOK-12 | Recommended | Repeat the same booking request after a timeout/retry. | Behavior follows the documented retry/idempotency contract; it must not silently create unintended duplicate bookings. |
 | BOOK-13 | Recommended | Book two different events and inspect the resulting records. | Each booking has the correct user, event, count, total, timestamp, and status; records do not cross-link. |
 
@@ -129,6 +129,16 @@ Cases marked **Core** directly verify a stated brief requirement. Cases marked *
 | PAY-09 | Recommended | A pending attempt expires with no payment or only failed payments recorded. | Seats are restored once; attempts with an active payment are left reserved. |
 | PAY-10 | Recommended | Book a free event or request a paid total below INR 1.00. | Free booking succeeds without Razorpay; a below-minimum paid checkout is rejected without a reservation or provider request. |
 | PAY-11 | Recommended | Razorpay captures payment but the browser callback is lost. The owner retries verification using the order ID. | Backend looks up that owner's order at Razorpay, confirms the captured payment details, and creates one booking; other users cannot use the recovery path. |
+| PAY-12 | Core | Razorpay order creation fails, times out, or returns no order ID after seats were reserved. | API returns a controlled gateway error; no booking is created, the attempt is marked failed, and reserved seats are restored. |
+| PAY-13 | Recommended | Razorpay is unavailable while the backend verifies a callback. The owner retries later. | Verification fails safely; the attempt remains pending and its seats stay held until a later verification or safe cancellation. |
+| PAY-14 | Core | A validly signed callback is presented after the checkout attempt was safely cancelled and its seats released. | The late callback cannot reopen a failed attempt or create a booking; inventory is not released a second time. |
+| PAY-15 | Core | Two identical valid captured-payment callbacks arrive concurrently for the same Razorpay order. | Exactly one confirmed booking is created; the other callback returns the existing booking, and inventory remains reserved once. |
+| PAY-16 | Core | Two cancellation requests for the same pending checkout arrive concurrently while Razorpay reports no active payment. | Only one request marks the attempt failed and releases its seats; the other reports no release, with no duplicate inventory increment. |
+| PAY-17 | Core | Checkout cancellation races with verification of a captured payment. | If payment is captured, the attempt ends paid with one booking; cancellation cannot release the reserved seats regardless of request order. |
+| PAY-18 | Core | Two paid checkouts race for the event's final seat. | Only one checkout attempt succeeds; the losing request fails and event inventory never drops below zero. |
+| PAY-19 | Core | Two new checkouts concurrently clean up the same expired attempt whose provider payments all failed. | Expiry cleanup restores the old hold exactly once before new reservations are applied; the final seat count matches remaining pending attempts. |
+| PAY-20 | Recommended | A pending attempt expires but Razorpay reports an authorized or captured payment. | Expiry cleanup leaves the attempt pending and keeps its seat reservation until payment is verified or safely resolved. |
+| PAY-21 | Recommended | Repeat checkout cancellation after the first cancellation already released its reservation. | The second request reports no release and does not increment event inventory again. |
 
 ### E. My bookings and cancellation
 
@@ -142,7 +152,7 @@ Cases marked **Core** directly verify a stated brief requirement. Cases marked *
 | CANCEL-06 | Core | Owner tries to cancel an already-cancelled booking. | Duplicate cancellation is rejected or safely reported as already cancelled; seats are not returned a second time. |
 | CANCEL-07 | Recommended | Cancel an unknown/malformed booking ID or cancel without a valid token. | Request fails safely; no booking or event inventory changes. |
 | CANCEL-08 | Recommended | Cancel a booking after the event's ticket price has changed. | Cancellation returns the tickets; it does not rewrite the historical booking total. |
-| CANCEL-09 | Recommended | Race two cancellation requests for the same booking. | Only one transition returns seats; final status is cancelled and inventory is restored exactly once. |
+| CANCEL-09 | Core | Race two cancellation requests for the same booking. | Only one transition returns seats; final status is cancelled and inventory is restored exactly once. |
 
 ### F. Frontend behavior
 

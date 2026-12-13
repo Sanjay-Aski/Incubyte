@@ -1,17 +1,19 @@
 # Detailed Test Report
 
 **Project:** Event Ticket Booking System  
-**Run date:** 2026-12-13  
-**Overall result:** **PASS** — all 27 backend tests passed; frontend lint and production build passed.
+**Run date:** 2026-12-14
+
+**Overall result:** **PASS**; 33 backend tests passed and 6 row-lock concurrency tests were skipped on SQLite. All 15 frontend component tests passed; lint and production build passed.
 
 ## 1. Results summary
 
 | Area | Result | Run details |
 |---|---|---|
-| Django backend test suite | **PASS** | 27 tests; 0 failures, 0 errors; completed in 36.634 seconds. |
+| Django backend test suite | **PASS** | 39 tests; 33 passed, 6 skipped, 0 failures, 0 errors; completed in 82.142 seconds. |
 | Django system check | **PASS** | 0 issues identified during the test run. |
+| Frontend component tests | **PASS** | 15 Vitest and React Testing Library tests passed in jsdom. |
 | Frontend lint | **PASS** | ESLint completed without errors. |
-| Frontend production build | **PASS** | Vite built the production bundle successfully; 17 modules transformed. |
+| Frontend production build | **PASS** | Vite 8.4.2 built the production bundle successfully; 17 modules transformed. |
 
 ### Backend tests by module
 
@@ -20,11 +22,12 @@
 | `users.tests` | 4 | **4 passed** |
 | `events.tests` | 4 | **4 passed** |
 | `bookings.tests` | 19 | **19 passed** |
-| **Total** | **27** | **27 passed** |
+| `bookings.test_payment_races` | 12 | **6 passed, 6 skipped** |
+| **Total** | **39** | **33 passed, 6 skipped** |
 
 ## 2. Backend test case details
 
-Every case listed below passed in the completed Django run.
+Cases marked **PASS** ran successfully. The parallel-request cases are marked **SKIP** because the local SQLite backend does not support `SELECT FOR UPDATE`; they require the PostgreSQL CI database to execute.
 
 ### Health and authentication — `Backend/users/tests.py`
 
@@ -68,21 +71,55 @@ Every case listed below passed in the completed Django run.
 | `test_only_owner_can_cancel_and_cancellation_returns_seats_once` | A different user cannot cancel the booking; the owner can cancel it, seats are restored, and a repeated cancellation does not restore seats again. | **PASS** |
 | `test_booking_cannot_be_cancelled_after_event_starts` | Cancellation after the event starts is rejected and leaves booking status and inventory unchanged. | **PASS** |
 
+### Payment failure paths and races - `Backend/bookings/test_payment_races.py`
+
+| Test | What it verifies | Result |
+|---|---|---|
+| `test_gateway_order_failure_releases_reserved_seats_and_marks_attempt_failed` | Provider failure and an order response without an order ID both fail safely, mark the attempt failed, and restore seats. | **PASS** |
+| `test_captured_callback_after_checkout_was_cancelled_cannot_reopen_booking` | A late captured callback cannot create a booking after a safe cancellation or release inventory twice. | **PASS** |
+| `test_gateway_verification_outage_keeps_pending_attempt_for_retry` | Provider outage during verification keeps the payment pending and seat hold intact for retry. | **PASS** |
+| `test_payment_order_or_currency_mismatch_keeps_reservation_pending` | Wrong provider order or currency is rejected without confirming a booking or releasing seats. | **PASS** |
+| `test_expired_attempt_with_active_payment_keeps_its_seat_hold` | Expiry cleanup does not release seats while Razorpay reports an active/captured payment. | **PASS** |
+| `test_repeated_checkout_cancellation_does_not_release_seats_twice` | A repeated safe checkout cancellation reports no second release and leaves inventory unchanged. | **PASS** |
+| `test_parallel_paid_checkouts_cannot_both_claim_the_last_seat` | Two simultaneous paid checkout requests cannot both reserve the final seat. | **SKIP** - SQLite has no row-level `SELECT FOR UPDATE`. |
+| `test_parallel_duplicate_payment_callbacks_create_one_booking` | Concurrent duplicate captured-payment callbacks produce one booking and one seat reservation. | **SKIP** - SQLite has no row-level `SELECT FOR UPDATE`. |
+| `test_parallel_checkout_cancellations_release_reserved_seats_once` | Concurrent safe cancellations release one pending payment hold once. | **SKIP** - SQLite has no row-level `SELECT FOR UPDATE`. |
+| `test_cancel_racing_with_captured_payment_never_releases_seats` | Cancellation racing with captured-payment verification never returns sold seats to inventory. | **SKIP** - SQLite has no row-level `SELECT FOR UPDATE`. |
+| `test_parallel_expiry_cleanup_and_new_checkouts_release_a_stale_hold_once` | Concurrent expiry cleanup and new checkouts release a failed stale hold once and preserve inventory totals. | **SKIP** - SQLite has no row-level `SELECT FOR UPDATE`. |
+| `test_parallel_booking_cancellations_restore_inventory_once` | Concurrent duplicate booking cancellations restore seats only once. | **SKIP** - SQLite has no row-level `SELECT FOR UPDATE`. |
+
 ## 3. Frontend check details
 
 | Command | Result | Details |
 |---|---|---|
+| `npm.cmd run test` | **PASS** | 15 tests passed in `src/App.test.jsx`; the suite exercises event discovery, filters, authentication, free and paid booking, checkout recovery/cancellation, and booking cancellation. |
 | `npm.cmd run lint` | **PASS** | ESLint completed with no reported errors. |
 | `npm.cmd run build` | **PASS** | Vite 8.4.2 transformed 17 modules and emitted the production assets. |
 
-Build output reported `dist/index.html` at 0.46 kB (0.30 kB gzipped), CSS at 21.64 kB (6.02 kB gzipped), and JavaScript at 242.68 kB (74.76 kB gzipped). The frontend currently has no browser-test suite, so client-side behavior in a real browser was not exercised by this run.
+### Frontend cases
+
+| Test | Result |
+|---|---|
+| Loads event details and API status; handles API errors and empty results. | **PASS** |
+| Combines name, venue, category, date, and price filters; clears all filters. | **PASS** |
+| Disables booking for sold-out events and prompts guests to sign in. | **PASS** |
+| Submits registration and login and persists the verified login session. | **PASS** |
+| Books free events without loading Razorpay. | **PASS** |
+| Waits for backend payment verification before showing a paid booking as confirmed. | **PASS** |
+| Offers payment verification retry after a temporary backend failure. | **PASS** |
+| Releases checkout reservations after the customer dismisses Razorpay. | **PASS** |
+| Shows a booking validation failure without claiming the ticket was booked. | **PASS** |
+| Shows cancellation only for future bookings and refreshes the booking list after cancellation. | **PASS** |
+
+The 15 frontend cases cover event rendering, API and empty states, combined name/venue/category/date/price filters, clearing filters, sold-out events, sign-in and registration, guest booking protection, free booking, payment verification before success, verification retry, checkout dismissal, booking errors, and cancellation rules. Build output reported `dist/index.html` at 0.46 kB (0.30 kB gzipped), CSS at 25.28 kB (6.80 kB gzipped), and JavaScript at 249.00 kB (76.12 kB gzipped). Tests run in jsdom; a full browser end-to-end suite was not run.
 
 ## 4. Test environment and exact commands
 
 - Backend runtime: Python 3.13.9 and Django 6.1.4 from the repository's `myenv` virtual environment.
 - Backend database: SQLite in-memory test database (`DB_ENGINE=sqlite`, `SQLITE_PATH=:memory:`).
-- Frontend runtime: Node.js 24.22.2, npm 11.21.1, Vite 8.4.2.
-- Frontend dependencies were already installed in `kata/node_modules`.
+- The six concurrent transaction tests are guarded by Django's `has_select_for_update` database feature check and are skipped by SQLite; they are intended to execute against the configured PostgreSQL CI database.
+- Frontend runtime: Node.js 24.22.2, npm 11.21.1, Vite 8.4.2, Vitest 5.1.2, React Testing Library 16.3.3, and jsdom 31.3.0.
+- Frontend dependencies were installed from `kata/package-lock.json`.
 - Payment-provider HTTP calls in the payment tests are mocked; the suite did not contact a live Razorpay account.
 
 From the `Backend` directory, the backend suite was run with:
@@ -96,6 +133,7 @@ $env:SQLITE_PATH = ':memory:'
 From the `kata` directory, the frontend checks were run with:
 
 ```powershell
+npm.cmd run test
 npm.cmd run lint
 npm.cmd run build
 ```
@@ -105,4 +143,4 @@ npm.cmd run build
 - Django emitted a non-blocking warning that `Backend/staticfiles/` does not exist during the test run.
 - The test run emitted a non-blocking warning that the configured development JWT signing key is shorter than the recommended 32 bytes.
 - This local backend run used SQLite. The configured [backend workflow](.github/workflows/backend-docker.yml) runs Django checks, checks migration state, and runs the suite against PostgreSQL 16; that CI workflow was not run as part of this local report.
-- The configured [frontend workflow](.github/workflows/frontend-pages.yml) runs `npm ci`, lint, and build. No browser automation was run locally.
+- The configured [frontend workflow](.github/workflows/frontend-pages.yml) runs `npm ci`, component tests, lint, and build. No full browser end-to-end automation was run locally.
